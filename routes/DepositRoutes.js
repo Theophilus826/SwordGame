@@ -1,39 +1,52 @@
+
 const express = require("express");
 
 const {
-  generateDepositAccount,
-  confirmDeposit,
-  getDepositHistory,
-  virtualAccountWebhook,
-  uploadReceipt,
+    generateDepositAccount,
+    confirmDeposit,
+    getDepositHistory,
 } = require("../controller/DepositController");
 
-const { getWalletBalance } = require("../controller/AccountController");
+const {
+    getWalletBalance,
+} = require("../controller/AccountController");
 
-const { protect } = require("../middleware/AuthMiddleware"); // ✅ FIX ADDED
-
-const upload = require("../middleware/Upload");
+const {
+    protect,
+} = require("../middleware/AuthMiddleware");
 
 const router = express.Router();
 
-// ==========================
-// Protected routes
-// ==========================
-router.post("/deposit-account", protect, generateDepositAccount);
-router.post("/confirm", protect, confirmDeposit);
-router.get("/deposit-history", protect, getDepositHistory);
-router.get("/balance", protect, getWalletBalance);
+// ==================================================
+// PROTECTED WALLET ROUTES
+// ==================================================
 
-router.put(
-  "/upload-receipt",
-  protect,
-  upload.single("receipt"), // ✅ IMPORTANT (matches frontend)
-  uploadReceipt,
+// Initialize Paystack deposit
+router.post(
+    "/deposit-account",
+    protect,
+    generateDepositAccount
 );
 
-// ==========================
-// Public webhook route
-// ==========================
-router.post("/webhook/virtual-account", virtualAccountWebhook);
+// Verify Paystack payment and credit coins
+router.post(
+    "/confirm",
+    protect,
+    confirmDeposit
+);
+
+// Get deposit history
+router.get(
+    "/deposit-history",
+    protect,
+    getDepositHistory
+);
+
+// Get wallet balance
+router.get(
+    "/balance",
+    protect,
+    getWalletBalance
+);
 
 module.exports = router;

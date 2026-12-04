@@ -100,6 +100,115 @@ const createTournament = asyncHandler(async (req, res) => {
   });
 });
 
+
+// ======================================
+// IMPORT MULTIPLE TOURNAMENTS
+// ======================================
+const importTournaments = asyncHandler(async (req, res) => {
+  const { tournaments } = req.body;
+
+  if (!Array.isArray(tournaments) || tournaments.length === 0) {
+    return res.status(400).json({
+      success: false,
+      message: "Please provide at least one tournament",
+    });
+  }
+
+  if (tournaments.length > 100) {
+    return res.status(400).json({
+      success: false,
+      message: "Maximum of 100 tournaments per import",
+    });
+  }
+
+  const results = {
+    imported: [],
+    failed: [],
+  };
+
+  for (const [index, data] of tournaments.entries()) {
+    try {
+      const name = data.name?.trim();
+
+      if (!name) {
+        throw new Error("Tournament name is required");
+      }
+
+      const slug = slugify(name, {
+        lower: true,
+        strict: true,
+      });
+
+      if (!slug) {
+        throw new Error("Invalid tournament name");
+      }
+
+      const existing = await Tournament.findOne({ slug });
+
+      if (existing) {
+        throw new Error("Tournament already exists");
+      }
+
+      const tournament = await Tournament.create({
+        name,
+        slug,
+        description: data.description,
+        location: data.location,
+        startDate: data.startDate,
+        endDate: data.endDate,
+        registrationOpens: data.registrationOpens,
+        registrationCloses: data.registrationCloses,
+        registrationFee: data.registrationFee ?? 15000,
+        maxTeams: data.maxTeams ?? 24,
+        maxPlayersPerTeam: data.maxPlayersPerTeam ?? 7,
+        matchDurationMinutes: data.matchDurationMinutes ?? 10,
+        winnerPrize: data.winnerPrize ?? 150000,
+        runnerUpPrize: data.runnerUpPrize ?? 0,
+        thirdPlacePrize: data.thirdPlacePrize ?? 0,
+        visibility: data.visibility ?? "public",
+        organizer: req.user._id,
+        createdBy: req.user._id,
+      });
+
+      try {
+        await TournamentStaff.create({
+          tournament: tournament._id,
+          user: req.user._id,
+          role: "super_admin",
+          assignedBy: req.user._id,
+        });
+      } catch (error) {
+        await Tournament.deleteOne({
+          _id: tournament._id,
+        });
+        throw error;
+      }
+
+      results.imported.push({
+        name,
+        id: tournament._id,
+      });
+    } catch (error) {
+      results.failed.push({
+        row: index + 1,
+        name: data.name || "Unnamed tournament",
+        reason: error.message,
+      });
+    }
+  }
+
+  res.status(200).json({
+    success: true,
+    message: "Tournament import completed",
+    summary: {
+      total: tournaments.length,
+      imported: results.imported.length,
+      failed: results.failed.length,
+    },
+    results,
+  });
+});
+
 // ======================================
 // GET ALL PUBLIC TOURNAMENTS
 // ======================================
@@ -142,7 +251,10 @@ const getPublicTournaments = asyncHandler(async (req, res) => {
 
   res.status(200).json({
     success: true,
-    tournaments,
+    tournaments: tournaments.map((tournament) => ({
+      ...tournament,
+      registrationFee: tournament.registrationFee ?? 15000,
+    })),
     pagination: {
       total,
       page: pageNumber,
@@ -201,6 +313,39 @@ const getTournamentById = asyncHandler(async (req, res) => {
   });
 });
 
+const getManagedTournamentById = asyncHandler(async (req, res) => {
+  const tournament = await Tournament.findById(req.params.tournamentId)
+    .select("-createdBy -updatedBy")
+    .lean();
+
+  if (!tournament) {
+    return res.status(404).json({
+      success: false,
+      message: "Tournament not found",
+    });
+  }
+
+  const [teamCount, matchCount] = await Promise.all([
+    TournamentTeam.countDocuments({
+      tournament: tournament._id,
+      status: "approved",
+    }),
+    TournamentMatch.countDocuments({
+      tournament: tournament._id,
+    }),
+  ]);
+
+  return res.status(200).json({
+    success: true,
+    tournament: {
+      ...tournament,
+      registrationFee: tournament.registrationFee ?? 15000,
+      teamCount,
+      matchCount,
+    },
+  });
+});
+
 // ======================================
 // GET MY TOURNAMENTS
 // ======================================
@@ -215,7 +360,10 @@ const getMyTournaments = asyncHandler(async (req, res) => {
   );
 
   const tournaments = await Tournament.find({
-    _id: { $in: tournamentIds },
+    $or: [
+      { _id: { $in: tournamentIds } },
+      { organizer: req.user._id },
+    ],
   }).sort({ createdAt: -1 });
 
   res.status(200).json({
@@ -340,6 +488,34 @@ const publishTournament = asyncHandler(async (req, res) => {
       success: false,
       message: "Cancelled tournaments cannot be published",
     });
+  }
+
+  if (tournament.visibility !== "public") {
+    return res.status(400).json({
+      success: false,
+      message: "Only public tournaments can be published for team registration",
+    });
+  }
+
+  if (!["draft", "registration_open"].includes(tournament.status)) {
+    return res.status(400).json({
+      success: false,
+      message: "Only draft or registration-open tournaments can be published",
+    });
+  }
+
+  if (
+    !tournament.registrationCloses ||
+    tournament.registrationCloses <= new Date()
+  ) {
+    return res.status(400).json({
+      success: false,
+      message: "Set a registration closing date in the future before publishing",
+    });
+  }
+
+  if (tournament.status === "draft") {
+    tournament.status = "registration_open";
   }
 
   tournament.published = true;
@@ -484,11 +660,95 @@ const deleteTournament = asyncHandler(async (req, res) => {
   });
 });
 
+// ======================================
+// GET ADMIN DASHBOARD STATISTICS
+// ======================================
+const getAdminDashboard = asyncHandler(async (req, res) => {
+  const [
+    totalTournaments,
+    publishedTournaments,
+    draftTournaments,
+    activeTournaments,
+    completedTournaments,
+    totalTeams,
+    approvedTeams,
+    totalMatches,
+    completedMatches,
+    upcomingMatches,
+    totalStaff,
+  ] = await Promise.all([
+    Tournament.countDocuments(),
+
+    Tournament.countDocuments({ published: true }),
+
+    Tournament.countDocuments({ status: "draft" }),
+
+    Tournament.countDocuments({
+      status: "in_progress",
+    }),
+
+    Tournament.countDocuments({
+      status: "completed",
+    }),
+
+    TournamentTeam.countDocuments(),
+
+    TournamentTeam.countDocuments({
+      status: "approved",
+    }),
+
+    TournamentMatch.countDocuments(),
+
+    TournamentMatch.countDocuments({
+      status: "completed",
+    }),
+
+    TournamentMatch.countDocuments({
+      status: "scheduled",
+    }),
+
+    TournamentStaff.countDocuments({
+      isActive: true,
+    }),
+  ]);
+
+  res.status(200).json({
+    success: true,
+    message: "Admin dashboard statistics fetched successfully",
+    data: {
+      tournaments: {
+        total: totalTournaments,
+        published: publishedTournaments,
+        drafts: draftTournaments,
+        active: activeTournaments,
+        completed: completedTournaments,
+      },
+      teams: {
+        total: totalTeams,
+        approved: approvedTeams,
+      },
+      matches: {
+        total: totalMatches,
+        completed: completedMatches,
+        upcoming: upcomingMatches,
+      },
+      staff: {
+        total: totalStaff,
+      },
+    },
+  });
+});
+
+
+
 module.exports = {
   createTournament,
+  importTournaments,
   getPublicTournaments,
   getTournamentById,
+  getManagedTournamentById,
   getMyTournaments,
+  getAdminDashboard,
   updateTournament,
   publishTournament,
   changeTournamentStatus,

@@ -40,10 +40,17 @@ const tournamentPaymentSchema = new mongoose.Schema(
       enum: [
         "bank_transfer",
         "paystack",
+        "coins",
         "cash",
         "other",
       ],
       required: true,
+    },
+
+    coinsAmount: {
+      type: Number,
+      min: 1,
+      default: null,
     },
 
     transactionReference: {

@@ -1,6 +1,10 @@
 
 const mongoose = require("mongoose");
 
+// ============================================
+// PLAYER SUB-SCHEMA
+// ============================================
+
 const playerSchema = new mongoose.Schema(
   {
     user: {
@@ -41,18 +45,25 @@ const playerSchema = new mongoose.Schema(
       default: "utility",
     },
   },
-  { _id: true }
+  {
+    _id: true,
+  }
 );
+
+// ============================================
+// TOURNAMENT TEAM SCHEMA
+// ============================================
 
 const tournamentTeamSchema = new mongoose.Schema(
   {
+    // Tournament Reference
     tournament: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Tournament",
       required: true,
-      index: true,
     },
 
+    // Team Information
     teamName: {
       type: String,
       required: true,
@@ -65,11 +76,11 @@ const tournamentTeamSchema = new mongoose.Schema(
       default: "",
     },
 
+    // Captain Information
     captain: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
       required: true,
-      index: true,
     },
 
     captainName: {
@@ -84,22 +95,26 @@ const tournamentTeamSchema = new mongoose.Schema(
       trim: true,
     },
 
+    // Team Players
     players: {
       type: [playerSchema],
       validate: {
         validator: function (players) {
           return players.length >= 5 && players.length <= 7;
         },
-        message: "A team must have between 5 and 7 registered players.",
+        message:
+          "A team must have between 5 and 7 registered players.",
       },
     },
 
+    // Registration Information
     registrationNumber: {
       type: String,
       trim: true,
       default: null,
     },
 
+    // Registration Status
     status: {
       type: String,
       enum: [
@@ -109,9 +124,9 @@ const tournamentTeamSchema = new mongoose.Schema(
         "withdrawn",
       ],
       default: "pending",
-      index: true,
     },
 
+    // Payment Information
     paymentStatus: {
       type: String,
       enum: [
@@ -122,9 +137,9 @@ const tournamentTeamSchema = new mongoose.Schema(
         "refunded",
       ],
       default: "unpaid",
-      index: true,
     },
 
+    // Approval Information
     approvedBy: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
@@ -142,37 +157,96 @@ const tournamentTeamSchema = new mongoose.Schema(
       trim: true,
     },
 
+    // Permanent club reference
+    team: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Team",
+      default: null,
+      index: true,
+    },
+
+    // References to permanent player profiles
+    registeredPlayers: [
+      {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "Player",
+      },
+    ],
+
+
+    // User Who Registered The Team
     registeredBy: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
       required: true,
     },
   },
-  { timestamps: true }
+  {
+    timestamps: true,
+  }
 );
 
-// A team name can only appear once in the same tournament.
+// ============================================
+// INDEXES
+// ============================================
+
+// Prevent duplicate team names in the same tournament.
 tournamentTeamSchema.index(
-  { tournament: 1, teamName: 1 },
-  { unique: true }
+  {
+    tournament: 1,
+    teamName: 1,
+  },
+  {
+    unique: true,
+  }
 );
 
-// A captain can only register once in a tournament.
+// Prevent one captain from registering multiple teams
+// in the same tournament.
 tournamentTeamSchema.index(
-  { tournament: 1, captain: 1 },
-  { unique: true }
+  {
+    tournament: 1,
+    captain: 1,
+  },
+  {
+    unique: true,
+  }
 );
 
-// Registration numbers must be unique within a tournament.
+// A permanent club can enter a tournament only once.
 tournamentTeamSchema.index(
-  { tournament: 1, registrationNumber: 1 },
+  {
+    tournament: 1,
+    team: 1,
+  },
   {
     unique: true,
     partialFilterExpression: {
-      registrationNumber: { $type: "string" },
+      team: { $type: "objectId" },
     },
   }
 );
+
+// Ensure registration numbers are unique per tournament.
+// Null or missing registration numbers are excluded.
+tournamentTeamSchema.index(
+  {
+    tournament: 1,
+    registrationNumber: 1,
+  },
+  {
+    unique: true,
+    partialFilterExpression: {
+      registrationNumber: {
+        $type: "string",
+      },
+    },
+  }
+);
+
+// ============================================
+// EXPORT MODEL
+// ============================================
 
 module.exports = mongoose.model(
   "TournamentTeam",

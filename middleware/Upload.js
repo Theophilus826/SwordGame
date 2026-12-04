@@ -10,7 +10,8 @@ const storage = new CloudinaryStorage({
 
     // auto-route by file type
     if (file.mimetype.startsWith("image/")) {
-      folder = "carousel-images";
+      folder =
+        req.baseUrl === "/api/teams" ? "team-logos" : "carousel-images";
     } else if (file.mimetype.startsWith("audio/")) {
       folder = "chat-voice-notes";
     } else if (file.mimetype.startsWith("video/")) {

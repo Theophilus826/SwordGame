@@ -1,15 +1,20 @@
 
 const mongoose = require("mongoose");
 
+// ============================================
+// TOURNAMENT MATCH SCHEMA
+// ============================================
+
 const tournamentMatchSchema = new mongoose.Schema(
   {
+    // Tournament Reference
     tournament: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Tournament",
       required: true,
-      index: true,
     },
 
+    // Match Information
     matchNumber: {
       type: Number,
       required: true,
@@ -27,9 +32,9 @@ const tournamentMatchSchema = new mongoose.Schema(
         "final",
       ],
       required: true,
-      index: true,
     },
 
+    // Teams
     homeTeam: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "TournamentTeam",
@@ -42,6 +47,7 @@ const tournamentMatchSchema = new mongoose.Schema(
       default: null,
     },
 
+    // Match Scores
     homeScore: {
       type: Number,
       default: 0,
@@ -54,12 +60,14 @@ const tournamentMatchSchema = new mongoose.Schema(
       min: 0,
     },
 
+    // Penalty Shootout
     penalties: {
       homeScore: {
         type: Number,
         default: null,
         min: 0,
       },
+
       awayScore: {
         type: Number,
         default: null,
@@ -67,24 +75,28 @@ const tournamentMatchSchema = new mongoose.Schema(
       },
     },
 
+    // Match Winner
     winner: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "TournamentTeam",
       default: null,
     },
 
+    // Match Officials
     referee: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
       default: null,
     },
 
+    // Venue
     venue: {
       type: String,
       trim: true,
       default: "",
     },
 
+    // Match Schedule
     scheduledAt: {
       type: Date,
       default: null,
@@ -106,6 +118,7 @@ const tournamentMatchSchema = new mongoose.Schema(
       min: 1,
     },
 
+    // Match Status
     status: {
       type: String,
       enum: [
@@ -118,14 +131,15 @@ const tournamentMatchSchema = new mongoose.Schema(
         "walkover",
       ],
       default: "pending",
-      index: true,
     },
 
+    // Bye Match
     isBye: {
       type: Boolean,
       default: false,
     },
 
+    // Yellow Cards
     homeYellowCards: {
       type: Number,
       default: 0,
@@ -138,6 +152,7 @@ const tournamentMatchSchema = new mongoose.Schema(
       min: 0,
     },
 
+    // Red Cards
     homeRedCards: {
       type: Number,
       default: 0,
@@ -150,6 +165,7 @@ const tournamentMatchSchema = new mongoose.Schema(
       min: 0,
     },
 
+    // Match Report
     matchReport: {
       type: String,
       trim: true,
@@ -157,12 +173,14 @@ const tournamentMatchSchema = new mongoose.Schema(
       default: "",
     },
 
+    // Result Submission
     resultSubmittedBy: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
       default: null,
     },
 
+    // Result Approval
     resultApprovedBy: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
@@ -174,31 +192,49 @@ const tournamentMatchSchema = new mongoose.Schema(
       default: null,
     },
 
+    // Administrator Notes
     adminNotes: {
       type: String,
       trim: true,
       default: "",
     },
   },
-  { timestamps: true }
+  {
+    timestamps: true,
+  }
 );
 
-// No duplicate match numbers within a tournament.
+// ============================================
+// INDEXES
+// ============================================
+
+// Prevent duplicate match numbers in a tournament.
 tournamentMatchSchema.index(
-  { tournament: 1, matchNumber: 1 },
-  { unique: true }
+  {
+    tournament: 1,
+    matchNumber: 1,
+  },
+  {
+    unique: true,
+  }
 );
 
+// Efficiently retrieve tournament matches by round and date.
 tournamentMatchSchema.index({
   tournament: 1,
   round: 1,
   scheduledAt: 1,
 });
 
+// Efficiently retrieve matches by tournament and status.
 tournamentMatchSchema.index({
   tournament: 1,
   status: 1,
 });
+
+// ============================================
+// EXPORT MODEL
+// ============================================
 
 module.exports = mongoose.model(
   "TournamentMatch",

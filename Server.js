@@ -5,6 +5,9 @@ const express = require("express");
 const cookieParser = require("cookie-parser");
 const cors = require("cors");
 const dotenv = require("dotenv");
+
+dotenv.config();
+
 const colors = require("colors");
 const http = require("http");
 const { Server } = require("socket.io");
@@ -30,11 +33,12 @@ const tournamentTeamRoutes = require("./routes/TournamentTeamRoutes");
 const tournamentMatchRoutes = require("./routes/TournamentMatchRoutes");
 const walletRoutes = require("./routes/walletRoutes");
 const tournamentPaymentRoutes = require("./routes/TournamentPaymentRoutes");
+const tournamentStaffRoutes = require("./routes/TournamentStaffRoutes");
+const playerTransferRoutes = require("./routes/PlayerTransferRoutes");
+const teamRoutes = require("./routes/TeamRoutes");
+const playerRoutes = require("./routes/PlayerRoutes");
+const teamStaffRoutes = require("./routes/TeamStaffRoutes");
 
-// ==========================
-// LOAD ENV
-// ==========================
-dotenv.config();
 
 // ==========================
 // INIT EXPRESS
@@ -52,7 +56,15 @@ app.use(cookieParser());
 // CORS
 // ==========================
 const allowedOrigins = [
+  // Local development
+  "http://localhost:5173",
+  "http://127.0.0.1:5173",
+  "http://localhost:5000",
+
+  // Production frontend
   "https://face-rite.onrender.com",
+
+  // Capacitor mobile application
   "capacitor://localhost",
   "http://localhost",
   "https://localhost",
@@ -97,11 +109,11 @@ app.use((req, res, next) => {
     res.header("Access-Control-Allow-Credentials", "true");
     res.header(
       "Access-Control-Allow-Methods",
-      "GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS"
+      "GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS",
     );
     res.header(
       "Access-Control-Allow-Headers",
-      "Content-Type, Authorization, X-Requested-With, Origin, Accept"
+      "Content-Type, Authorization, X-Requested-With, Origin, Accept",
     );
   }
 
@@ -113,7 +125,7 @@ app.use((req, res, next) => {
 
   if (contentLength && Number(contentLength) > 300 * 1024 * 1024) {
     return res.status(413).json({
-      message: "File too large. Max 300MB allowed."
+      message: "File too large. Max 300MB allowed.",
     });
   }
 
@@ -205,7 +217,6 @@ app.get("/", (req, res) => {
 
 app.use("/api/wallet/paystack", walletRoutes);
 app.use("/api/auth/biometric", require("./routes/BiometricRoutes"));
-
 app.use("/api/users", require("./routes/UserRoutes"));
 app.use("/api/coins", require("./routes/AccountRoutes"));
 app.use("/api/admin", require("./routes/AdminRoutes"));
@@ -221,12 +232,17 @@ app.use("/api/chat", ChatRoutes);
 app.use("/api/withdrawals", WithdrawalRoutes);
 app.use("/api/group", GroupRoute);
 app.use("/api/bubble", require("./routes/BubbleRoutes"));
-app.use("/api/call", require("./routes/callRoutes"));
+app.use("/api/call", callRoutes);
 app.use("/api/ice", IceServerRoutes);
+app.use("/api/tournament", tournamentStaffRoutes);
 app.use("/api/tournament", TournamentRoutes);
 app.use("/api/tournament/teams", tournamentTeamRoutes);
 app.use("/api/tournament/matches", tournamentMatchRoutes);
 app.use("/api/tournament/payments", tournamentPaymentRoutes);
+app.use("/api/transfer/player", playerTransferRoutes);
+app.use("/api/teams", teamRoutes);
+app.use("/api/player", playerRoutes);
+app.use("/api/teams/staff", teamStaffRoutes);
 
 // Route to get posts by a specific user
 
@@ -291,7 +307,7 @@ io.on("connection", async (socket) => {
   socket.on("disconnect", async (reason) => {
     try {
       console.log(
-        `🔴 ${socket.user?.name || "Unknown"} disconnected (${reason})`
+        `🔴 ${socket.user?.name || "Unknown"} disconnected (${reason})`,
       );
 
       if (socket.userId) {

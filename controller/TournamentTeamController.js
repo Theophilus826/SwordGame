@@ -4,6 +4,103 @@ const mongoose = require("mongoose");
 
 const Tournament = require("../models/Tournament");
 const TournamentTeam = require("../models/TournamentTeam");
+const TournamentPayment = require("../models/TournamentPayment");
+const Team = require("../models/Team");
+const Player = require("../models/Player");
+const User = require("../models/UserModels");
+const CoinTransaction = require("../models/CoinTransaction");
+const { NAIRA_PER_COIN } = require("../utils/coinConversion");
+
+const createHttpError = (status, message) => {
+  const error = new Error(message);
+  error.status = status;
+  return error;
+};
+
+const respondToTransactionError = (res, error) => {
+  if (error.status) {
+    return res.status(error.status).json({
+      success: false,
+      message: error.message,
+    });
+  }
+
+  if (error.code === 11000) {
+    return res.status(409).json({
+      success: false,
+      message: "This team is already registered for the tournament",
+    });
+  }
+
+  throw error;
+};
+
+const refundCoinRegistration = async (
+  tournamentTeam,
+  session,
+  reason
+) => {
+  const payment = await TournamentPayment.findOne({
+    team: tournamentTeam._id,
+    paymentMethod: "coins",
+    status: { $in: ["verified", "refunded"] },
+  }).session(session);
+
+  if (!payment) {
+    return 0;
+  }
+
+  const coinAmount = Number(
+    payment.coinsAmount ?? payment.amount / NAIRA_PER_COIN
+  );
+
+  if (!Number.isSafeInteger(coinAmount) || coinAmount <= 0) {
+    throw createHttpError(409, "Unable to calculate the coin refund");
+  }
+
+  if (payment.status === "refunded") {
+    tournamentTeam.paymentStatus = "refunded";
+    return coinAmount;
+  }
+
+  const user = await User.findByIdAndUpdate(
+    payment.payer,
+    { $inc: { coins: coinAmount } },
+    { new: true, session }
+  );
+
+  if (!user) {
+    throw createHttpError(
+      409,
+      "The payment owner no longer exists; coin refund was not processed"
+    );
+  }
+
+  await CoinTransaction.create(
+    [
+      {
+        user: payment.payer,
+        amount: coinAmount,
+        type: "REFUND",
+        description: `Tournament registration refund: ${reason}`,
+        balanceBefore: user.coins - coinAmount,
+        balanceAfter: user.coins,
+        referenceId: `tournament-refund-${payment._id}`,
+      },
+    ],
+    { session }
+  );
+
+  payment.status = "refunded";
+  payment.notes = [payment.notes, reason]
+    .filter(Boolean)
+    .join(" | ");
+  await payment.save({ session });
+
+  tournamentTeam.paymentStatus = "refunded";
+
+  return coinAmount;
+};
 
 // ======================================
 // REGISTER TEAM FOR TOURNAMENT
@@ -162,6 +259,307 @@ const registerTeam = asyncHandler(async (req, res) => {
     success: true,
     message: "Team registered successfully. Awaiting approval.",
     tournamentTeam,
+  });
+});
+
+// ======================================
+// REGISTER A CLUB TEAM USING COINS
+// ======================================
+const registerClubTeam = asyncHandler(async (req, res) => {
+  const { tournamentId, teamId } = req.params;
+  const { playerIds, captainPhone } = req.body || {};
+
+  if (
+    !mongoose.isValidObjectId(tournamentId) ||
+    !mongoose.isValidObjectId(teamId)
+  ) {
+    return res.status(400).json({
+      success: false,
+      message: "Invalid tournament or team ID",
+    });
+  }
+
+  if (
+    req.isPlatformAdmin ||
+    (!req.isTeamOwner && req.teamMembership?.role !== "manager")
+  ) {
+    return res.status(403).json({
+      success: false,
+      message: "Only the team's manager can register it for a tournament",
+    });
+  }
+
+  if (typeof captainPhone !== "string" || !captainPhone.trim()) {
+    return res.status(400).json({
+      success: false,
+      message: "A manager contact phone number is required",
+    });
+  }
+
+  if (
+    !Array.isArray(playerIds) ||
+    playerIds.length < 5 ||
+    playerIds.length > 7 ||
+    new Set(playerIds).size !== playerIds.length ||
+    playerIds.some((id) => !mongoose.isValidObjectId(id))
+  ) {
+    return res.status(400).json({
+      success: false,
+      message: "Select between 5 and 7 different active team players",
+    });
+  }
+
+  const session = await mongoose.startSession();
+  let tournamentTeam;
+  let coinBalance = 0;
+  let coinsCharged = 0;
+
+  try {
+    await session.withTransaction(async () => {
+      const [tournament, team, manager] = await Promise.all([
+        Tournament.findOne({
+          _id: tournamentId,
+          published: true,
+          visibility: "public",
+        }).session(session),
+        Team.findById(teamId).session(session),
+        User.findById(req.user._id)
+          .select("name coins")
+          .session(session),
+      ]);
+
+      if (!tournament) {
+        throw createHttpError(404, "Public tournament not found");
+      }
+
+      if (!team || team.approvalStatus !== "approved") {
+        throw createHttpError(
+          403,
+          "Only an approved team can participate"
+        );
+      }
+
+      if (!manager) {
+        throw createHttpError(404, "Team manager account not found");
+      }
+
+      if (tournament.status !== "registration_open") {
+        throw createHttpError(400, "Tournament registration is not open");
+      }
+
+      const now = new Date();
+      if (
+        (tournament.registrationOpens &&
+          now < tournament.registrationOpens) ||
+        (tournament.registrationCloses &&
+          now > tournament.registrationCloses)
+      ) {
+        throw createHttpError(400, "Tournament registration is closed");
+      }
+
+      const maxPlayers = Math.min(
+        7,
+        Number(tournament.maxPlayersPerTeam) || 7
+      );
+
+      if (playerIds.length > maxPlayers) {
+        throw createHttpError(
+          400,
+          `Select no more than ${maxPlayers} players for this tournament`
+        );
+      }
+
+      const players = await Player.find({
+        _id: { $in: playerIds },
+        team: team._id,
+        registrationStatus: "active",
+      }).session(session);
+
+      const playersById = new Map(
+        players.map((player) => [player._id.toString(), player])
+      );
+      const roster = playerIds.map((id) => playersById.get(id));
+
+      if (roster.some((player) => !player)) {
+        throw createHttpError(
+          400,
+          "Every selected player must be active and belong to this team"
+        );
+      }
+
+      const [existingTeamEntry, existingCaptainEntry, existingTeamName] =
+        await Promise.all([
+          TournamentTeam.findOne({
+            tournament: tournament._id,
+            team: team._id,
+          }).session(session),
+          TournamentTeam.findOne({
+            tournament: tournament._id,
+            captain: req.user._id,
+          }).session(session),
+          TournamentTeam.findOne({
+            tournament: tournament._id,
+            teamName: team.name,
+          }).session(session),
+        ]);
+
+      if (existingTeamEntry || existingCaptainEntry || existingTeamName) {
+        throw createHttpError(
+          409,
+          "This team or manager already has an entry in this tournament"
+        );
+      }
+
+      const registeredTeams = await TournamentTeam.countDocuments({
+        tournament: tournament._id,
+        status: { $in: ["pending", "approved"] },
+      }).session(session);
+
+      if (registeredTeams >= tournament.maxTeams) {
+        throw createHttpError(
+          400,
+          "Tournament has reached its maximum team capacity"
+        );
+      }
+
+      const registrationFee = Number(tournament.registrationFee || 0);
+      const coinCost = registrationFee / NAIRA_PER_COIN;
+
+      if (!Number.isSafeInteger(coinCost) || coinCost < 0) {
+        throw createHttpError(
+          400,
+          "The registration fee must convert to a whole number of coins"
+        );
+      }
+
+      coinBalance = Number(manager.coins || 0);
+      if (coinCost > 0) {
+        const debitedManager = await User.findOneAndUpdate(
+          {
+            _id: manager._id,
+            coins: { $gte: coinCost },
+          },
+          {
+            $inc: { coins: -coinCost },
+          },
+          {
+            new: true,
+            session,
+          }
+        );
+
+        if (!debitedManager) {
+          throw createHttpError(
+            402,
+            "Insufficient coin balance to pay the tournament registration fee"
+          );
+        }
+
+        coinBalance = Number(debitedManager.coins);
+        coinsCharged = coinCost;
+      }
+
+      const [createdTeamEntry] = await TournamentTeam.create(
+        [
+          {
+            tournament: tournament._id,
+            team: team._id,
+            teamName: team.name,
+            teamLogo: team.logo || "",
+            captain: manager._id,
+            captainName: manager.name,
+            captainPhone: captainPhone.trim(),
+            players: roster.map((player) => ({
+              user: player.user || null,
+              fullName: player.fullName,
+              phone: player.phone || "",
+              jerseyNumber: player.jerseyNumber ?? null,
+              position: player.position || "utility",
+            })),
+            registeredPlayers: playerIds,
+            registeredBy: manager._id,
+            status: "pending",
+            paymentStatus: "paid",
+          },
+        ],
+        { session }
+      );
+
+      tournamentTeam = createdTeamEntry;
+
+      if (coinCost > 0) {
+        const paymentReference = `coin_tournament_${createdTeamEntry._id}`;
+
+        await TournamentPayment.create(
+          [
+            {
+              tournament: tournament._id,
+              team: createdTeamEntry._id,
+              payer: manager._id,
+              amount: registrationFee,
+              coinsAmount: coinCost,
+              currency: tournament.currency || "NGN",
+              paymentMethod: "coins",
+              transactionReference: paymentReference,
+              status: "verified",
+              verifiedAt: now,
+              notes: `Paid with ${coinCost} coins at ${NAIRA_PER_COIN} coin per NGN.`,
+            },
+          ],
+          { session }
+        );
+
+        await CoinTransaction.create(
+          [
+            {
+              user: manager._id,
+              amount: -coinCost,
+              type: "TOURNAMENT_REGISTRATION",
+              description: `Tournament registration: ${tournament.name}`,
+              balanceBefore: coinBalance + coinCost,
+              balanceAfter: coinBalance,
+              referenceId: `tournament-registration-${createdTeamEntry._id}`,
+            },
+          ],
+          { session }
+        );
+      }
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: "Team entered the tournament. Awaiting organizer approval.",
+      tournamentTeam,
+      coinsCharged,
+      coinBalance,
+    });
+  } catch (error) {
+    console.error("Register Club Team For Tournament Error:", error);
+
+    if (error.status || error.code === 11000) {
+      return respondToTransactionError(res, error);
+    }
+
+    throw error;
+  } finally {
+    await session.endSession();
+  }
+});
+
+const getClubRegistrations = asyncHandler(async (req, res) => {
+  const registrations = await TournamentTeam.find({
+    team: req.params.teamId,
+  })
+    .populate(
+      "tournament",
+      "name status registrationFee currency startDate registrationOpens registrationCloses"
+    )
+    .sort({ createdAt: -1 })
+    .lean();
+
+  return res.status(200).json({
+    success: true,
+    registrations,
   });
 });
 
@@ -415,7 +813,7 @@ const approveTournamentTeam = asyncHandler(async (req, res) => {
 // ======================================
 const rejectTournamentTeam = asyncHandler(async (req, res) => {
   const { tournamentId, teamId } = req.params;
-  const { reason } = req.body;
+  const { reason } = req.body || {};
 
   if (
     !mongoose.isValidObjectId(tournamentId) ||
@@ -434,35 +832,55 @@ const rejectTournamentTeam = asyncHandler(async (req, res) => {
     });
   }
 
-  const tournamentTeam = await TournamentTeam.findOne({
-    _id: teamId,
-    tournament: tournamentId,
-  });
+  const session = await mongoose.startSession();
+  let tournamentTeam;
+  let coinsRefunded = 0;
 
-  if (!tournamentTeam) {
-    return res.status(404).json({
-      success: false,
-      message: "Team registration not found",
+  try {
+    await session.withTransaction(async () => {
+      tournamentTeam = await TournamentTeam.findOne({
+        _id: teamId,
+        tournament: tournamentId,
+      }).session(session);
+
+      if (!tournamentTeam) {
+        throw createHttpError(404, "Team registration not found");
+      }
+
+      if (tournamentTeam.status !== "pending") {
+        throw createHttpError(
+          400,
+          "Only pending registrations can be rejected"
+        );
+      }
+
+      tournamentTeam.status = "rejected";
+      tournamentTeam.rejectionReason = reason.trim();
+      coinsRefunded = await refundCoinRegistration(
+        tournamentTeam,
+        session,
+        `Registration rejected: ${reason.trim()}`
+      );
+      await tournamentTeam.save({ session });
     });
-  }
 
-  if (tournamentTeam.status !== "pending") {
-    return res.status(400).json({
-      success: false,
-      message: "Only pending registrations can be rejected",
+    return res.status(200).json({
+      success: true,
+      message: "Team registration rejected",
+      tournamentTeam,
+      coinsRefunded,
     });
+  } catch (error) {
+    console.error("Reject Tournament Team Error:", error);
+
+    if (error.status || error.code === 11000) {
+      return respondToTransactionError(res, error);
+    }
+
+    throw error;
+  } finally {
+    await session.endSession();
   }
-
-  tournamentTeam.status = "rejected";
-  tournamentTeam.rejectionReason = reason.trim();
-
-  await tournamentTeam.save();
-
-  return res.status(200).json({
-    success: true,
-    message: "Team registration rejected",
-    tournamentTeam,
-  });
 });
 
 
@@ -479,46 +897,82 @@ const withdrawTournamentTeam = asyncHandler(async (req, res) => {
     });
   }
 
-  const tournamentTeam = await TournamentTeam.findOne({
-    tournament: tournamentId,
-    captain: req.user._id,
-  });
-
-  if (!tournamentTeam) {
-    return res.status(404).json({
-      success: false,
-      message: "Team registration not found",
-    });
-  }
-
   if (
-    !["pending", "approved"].includes(tournamentTeam.status)
+    req.teamId &&
+    (req.isPlatformAdmin ||
+      (!req.isTeamOwner && req.teamMembership?.role !== "manager"))
   ) {
-    return res.status(400).json({
+    return res.status(403).json({
       success: false,
-      message: "This registration cannot be withdrawn",
+      message: "Only the team's manager can withdraw this registration",
     });
   }
 
-  const tournament = await Tournament.findById(tournamentId);
+  const session = await mongoose.startSession();
+  let tournamentTeam;
+  let coinsRefunded = 0;
 
-  if (tournament?.status === "in_progress" ||
-      tournament?.status === "completed") {
-    return res.status(400).json({
-      success: false,
-      message: "Registration cannot be withdrawn at this stage",
+  try {
+    await session.withTransaction(async () => {
+      tournamentTeam = await TournamentTeam.findOne({
+        tournament: tournamentId,
+        ...(req.teamId
+          ? { team: req.teamId }
+          : { captain: req.user._id }),
+      }).session(session);
+
+      if (!tournamentTeam) {
+        throw createHttpError(404, "Team registration not found");
+      }
+
+      if (!["pending", "approved"].includes(tournamentTeam.status)) {
+        throw createHttpError(
+          400,
+          "This registration cannot be withdrawn"
+        );
+      }
+
+      const tournament = await Tournament.findById(tournamentId).session(
+        session
+      );
+      const competitionHasStarted =
+        tournament?.status === "in_progress" ||
+        tournament?.status === "completed" ||
+        (tournament?.startDate && new Date() >= tournament.startDate);
+
+      if (!tournament || competitionHasStarted) {
+        throw createHttpError(
+          400,
+          "Registration cannot be withdrawn after the competition starts"
+        );
+      }
+
+      tournamentTeam.status = "withdrawn";
+      coinsRefunded = await refundCoinRegistration(
+        tournamentTeam,
+        session,
+        `Registration withdrawn before tournament start: ${tournament.name}`
+      );
+      await tournamentTeam.save({ session });
     });
+
+    return res.status(200).json({
+      success: true,
+      message: "Team registration withdrawn successfully",
+      tournamentTeam,
+      coinsRefunded,
+    });
+  } catch (error) {
+    console.error("Withdraw Tournament Team Error:", error);
+
+    if (error.status || error.code === 11000) {
+      return respondToTransactionError(res, error);
+    }
+
+    throw error;
+  } finally {
+    await session.endSession();
   }
-
-  tournamentTeam.status = "withdrawn";
-
-  await tournamentTeam.save();
-
-  return res.status(200).json({
-    success: true,
-    message: "Team registration withdrawn successfully",
-    tournamentTeam,
-  });
 });
 
 
@@ -574,6 +1028,8 @@ const removeTournamentTeam = asyncHandler(async (req, res) => {
 // ======================================
 module.exports = {
   registerTeam,
+  registerClubTeam,
+  getClubRegistrations,
   getTournamentTeams,
   getTournamentTeamById,
   getMyTournamentTeam,

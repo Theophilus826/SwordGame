@@ -8,6 +8,8 @@ const router = express.Router();
 
 const {
   registerTeam,
+  registerClubTeam,
+  getClubRegistrations,
   getTournamentTeams,
   getTournamentTeamById,
   getMyTournamentTeam,
@@ -23,6 +25,7 @@ const {
 
 const {protect} = require("../middleware/AuthMiddleware");
 const tournamentAuth = require("../middleware/TournamentAuth");
+const teamAuth = require("../middleware/TeamAuth");
 
 // ======================================
 // VALIDATE IMPORTS
@@ -30,6 +33,8 @@ const tournamentAuth = require("../middleware/TournamentAuth");
 
 const controllers = {
   registerTeam,
+  registerClubTeam,
+  getClubRegistrations,
   getTournamentTeams,
   getTournamentTeamById,
   getMyTournamentTeam,
@@ -56,6 +61,28 @@ if (typeof tournamentAuth !== "function") {
 // ======================================
 // TEAM REGISTRATION
 // ======================================
+
+// Permanent team manager registration and history.
+router.post(
+  "/:tournamentId/clubs/:teamId/register",
+  protect,
+  teamAuth("manager"),
+  registerClubTeam
+);
+
+router.get(
+  "/clubs/:teamId/registrations",
+  protect,
+  teamAuth("manager"),
+  getClubRegistrations
+);
+
+router.patch(
+  "/clubs/:teamId/:tournamentId/withdraw",
+  protect,
+  teamAuth("manager"),
+  withdrawTournamentTeam
+);
 
 // Register a team
 router.post(
@@ -122,6 +149,45 @@ router.delete(
   removeTournamentTeam
 );
 
+// View registered teams
+router.get(
+  "/:tournamentId/teams",
+  protect,
+  tournamentAuth({ permission: "teams.view" }),
+  getTournamentTeams
+);
+
+// View a specific team
+router.get(
+  "/:tournamentId/teams/:teamId",
+  protect,
+  tournamentAuth({ permission: "teams.view" }),
+  getTournamentTeamById
+);
+
+// Approve registration
+router.patch(
+  "/:tournamentId/teams/:teamId/approve",
+  protect,
+  tournamentAuth({ permission: "teams.approve" }),
+  approveTournamentTeam
+);
+
+// Reject registration
+router.patch(
+  "/:tournamentId/teams/:teamId/reject",
+  protect,
+  tournamentAuth({ permission: "teams.reject" }),
+  rejectTournamentTeam
+);
+
+// Remove registration
+router.delete(
+  "/:tournamentId/teams/:teamId",
+  protect,
+  tournamentAuth({ permission: "teams.manage" }),
+  removeTournamentTeam
+);
 // ======================================
 // EXPORT ROUTER
 // ======================================

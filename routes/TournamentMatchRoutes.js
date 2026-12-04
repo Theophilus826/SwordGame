@@ -16,24 +16,13 @@ const {
   deleteMatch,
 } = require("../controller/TournamentMatchController");
 
-const {protect} = require("../middleware/AuthMiddleware");
+const { protect } = require("../middleware/AuthMiddleware");
 const tournamentAuth = require("../middleware/TournamentAuth");
 
-// All routes require login
+// All routes require authentication
 router.use(protect);
 
-// Public tournament match listing is available to authenticated users.
-// If you want public unauthenticated access, remove router.use(protect)
-// and apply protect individually to staff-only routes.
-
-// Create a match
-router.post(
-  "/:tournamentId/matches",
-  tournamentAuth("super_admin", "admin"),
-  createMatch
-);
-
-// Get all matches
+// Get all tournament matches
 router.get(
   "/:tournamentId/matches",
   getTournamentMatches
@@ -45,28 +34,35 @@ router.get(
   getTournamentMatchById
 );
 
-// Update match schedule and venue
+// Create a match
+router.post(
+  "/:tournamentId/matches",
+  tournamentAuth("super_admin", "admin"),
+  createMatch
+);
+
+// Update match
 router.patch(
   "/:tournamentId/matches/:matchId",
   tournamentAuth("super_admin", "admin", "organizer"),
   updateMatch
 );
 
-// Start a match
+// Start match
 router.patch(
   "/:tournamentId/matches/:matchId/start",
   tournamentAuth("super_admin", "admin", "referee"),
   startMatch
 );
 
-// Submit match result
+// Submit result
 router.patch(
   "/:tournamentId/matches/:matchId/result",
   tournamentAuth("super_admin", "admin", "referee"),
   submitMatchResult
 );
 
-// Approve match result
+// Approve result
 router.patch(
   "/:tournamentId/matches/:matchId/approve-result",
   tournamentAuth("super_admin", "admin"),

@@ -5,9 +5,7 @@ const crypto = require("crypto");
 const User = require("../models/UserModels");
 const CoinTransaction = require("../models/CoinTransaction");
 const { updateCoins } = require("./AccountController");
-
-// Change this if your app has a different coin conversion rate.
-const NAIRA_PER_COIN = 1;
+const { NAIRA_PER_COIN } = require("../utils/coinConversion");
 
 const paystack = axios.create({
     baseURL: "https://api.paystack.co",

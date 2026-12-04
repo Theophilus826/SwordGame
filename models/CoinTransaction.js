@@ -32,6 +32,7 @@ const coinTransactionSchema = mongoose.Schema(
         "GAME_RETURN",
         "GAME_BET",
         "GAME_REFUND",
+        "TOURNAMENT_REGISTRATION",
       ],
       required: true,
     },

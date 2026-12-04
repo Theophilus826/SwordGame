@@ -232,6 +232,97 @@ exports.getMyPayments = async (req, res) => {
 };
 
 // --------------------------------------------------
+// GET TOURNAMENT PAYMENTS (AUTHORIZED TOURNAMENT STAFF)
+// GET /api/tournament/:tournamentId/payments
+// --------------------------------------------------
+
+exports.getTournamentPayments = async (req, res) => {
+  try {
+    const { tournamentId } = req.params;
+    const { status } = req.query;
+    const allowedStatuses = ["pending", "verified", "rejected", "refunded"];
+
+    if (status && !allowedStatuses.includes(status)) {
+      return sendError(res, 400, "Invalid payment status.");
+    }
+
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 25));
+    const tournament = new mongoose.Types.ObjectId(tournamentId);
+    const filter = { tournament };
+
+    if (status) {
+      filter.status = status;
+    }
+
+    const [payments, total, summaryRows] = await Promise.all([
+      TournamentPayment.find(filter)
+        .populate("team", "name status")
+        .sort({ createdAt: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean(),
+      TournamentPayment.countDocuments(filter),
+      TournamentPayment.aggregate([
+        { $match: { tournament } },
+        {
+          $group: {
+            _id: null,
+            totalPayments: { $sum: 1 },
+            pendingPayments: {
+              $sum: { $cond: [{ $eq: ["$status", "pending"] }, 1, 0] },
+            },
+            verifiedPayments: {
+              $sum: { $cond: [{ $eq: ["$status", "verified"] }, 1, 0] },
+            },
+            rejectedPayments: {
+              $sum: { $cond: [{ $eq: ["$status", "rejected"] }, 1, 0] },
+            },
+            refundedPayments: {
+              $sum: { $cond: [{ $eq: ["$status", "refunded"] }, 1, 0] },
+            },
+            collectedAmount: {
+              $sum: {
+                $cond: [{ $eq: ["$status", "verified"] }, "$amount", 0],
+              },
+            },
+            pendingAmount: {
+              $sum: {
+                $cond: [{ $eq: ["$status", "pending"] }, "$amount", 0],
+              },
+            },
+          },
+        },
+        { $project: { _id: 0 } },
+      ]),
+    ]);
+
+    return res.status(200).json({
+      success: true,
+      payments,
+      summary: summaryRows[0] || {
+        totalPayments: 0,
+        pendingPayments: 0,
+        verifiedPayments: 0,
+        rejectedPayments: 0,
+        refundedPayments: 0,
+        collectedAmount: 0,
+        pendingAmount: 0,
+      },
+      pagination: {
+        page,
+        limit,
+        total,
+        pages: Math.ceil(total / limit),
+      },
+    });
+  } catch (error) {
+    console.error("Get tournament payments error:", error);
+    return sendError(res, 500, "Failed to retrieve tournament payments.");
+  }
+};
+
+// --------------------------------------------------
 // 3. GET ALL TOURNAMENT PAYMENTS (ADMIN)
 // GET /api/tournament-payments
 // --------------------------------------------------

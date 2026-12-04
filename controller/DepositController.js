@@ -1,948 +1,379 @@
+
 const asyncHandler = require("express-async-handler");
+const axios = require("axios");
+const crypto = require("crypto");
+
 const Deposit = require("../models/DepositModel");
-const Payment = require("../models/PaymentModel");
-
+const User = require("../models/UserModels");
 const { updateCoins } = require("./AccountController");
+const { NAIRA_PER_COIN } = require("../utils/coinConversion");
 
-// ============================================================
-// AUTH HELPER
-// ============================================================
-const getUserFromRequest = (req) => {
-  if (!req.user) {
-    throw new Error("User not authenticated");
-  }
+const paystack = axios.create({
+    baseURL: "https://api.paystack.co",
+    timeout: 15000,
+    headers: {
+        Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY}`,
+        "Content-Type": "application/json",
+    },
+});
 
-  return {
-    id: req.user.id || req.user._id,
-    name: req.user.name || "User",
-    email: req.user.email || "",
-  };
+const getUserId = (req) => {
+    const userId = req.user?.id || req.user?._id;
+
+    if (!userId) {
+        throw new Error("User not authenticated");
+    }
+
+    return userId;
 };
 
 // ============================================================
+// INITIALIZE PAYSTACK DEPOSIT
+// ============================================================
 
 const generateDepositAccount = asyncHandler(async (req, res) => {
-  try {
-    // =========================
-    // AUTH
-    // =========================
-    if (!req.user) {
-      return res.status(401).json({
-        success: false,
-        message: "Not authenticated",
-      });
-    }
+    const userId = getUserId(req);
+    const { amount } = req.body;
 
-    const userId = req.user._id;
-
-    if (!userId) {
-      return res.status(401).json({
-        success: false,
-        message: "Authenticated user ID is missing",
-      });
-    }
-
-    console.log("========== GENERATE DEPOSIT ==========");
-    console.log("User:", userId.toString());
-    console.log("Body:", req.body);
-
-    // =========================
-    // INPUT
-    // =========================
-    const {
-      amount,
-      method = "bank",
-    } = req.body || {};
-
-    const numericAmount = Number(amount);
-
-    if (
-      !Number.isFinite(numericAmount) ||
-      numericAmount < 500
-    ) {
-      return res.status(400).json({
-        success: false,
-        message: "Minimum deposit is ₦500",
-      });
-    }
-
-    // =========================
-    // METHOD
-    // =========================
-    const normalizedMethod = String(method)
-      .trim()
-      .toLowerCase();
-
-    const allowedMethods = [
-      "bank",
-      "custom",
-      "manual",
-      "link",
-      "opay",
-      "palmpay",
-    ];
-
-    if (!allowedMethods.includes(normalizedMethod)) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid payment method",
-      });
-    }
-
-    // =========================
-    // PAYMENT MODEL
-    // =========================
-    console.log("Loading payment settings...");
-
-    const payment = await Payment.findOne()
-      .sort({ updatedAt: -1 })
-      .lean();
-
-    console.log("Payment settings found:", !!payment);
-
-    if (!payment) {
-      return res.status(400).json({
-        success: false,
-        message:
-          "Payment account has not been configured by admin",
-      });
-    }
-
-    // =========================
-    // PAYMENT DETAILS
-    // =========================
-    const bankName =
-      String(payment.bankName || "").trim();
-
-    const accountName =
-      String(payment.accountName || "").trim();
-
-    const accountNumber =
-      String(payment.accountNumber || "").trim();
-
-    const paymentLink =
-      String(payment.paymentLink || "").trim();
-
-    console.log("Payment configuration:", {
-      bankName: !!bankName,
-      accountName: !!accountName,
-      accountNumber: !!accountNumber,
-      paymentLink: !!paymentLink,
-    });
-
-    // =========================
-    // VALIDATE PAYMENT SETTINGS
-    // =========================
-    if (!accountNumber && !paymentLink) {
-      return res.status(400).json({
-        success: false,
-        message:
-          "Payment account number or payment link has not been configured",
-      });
+    if (!process.env.PAYSTACK_SECRET_KEY) {
+        return res.status(500).json({
+            success: false,
+            message: "Paystack is not configured",
+        });
     }
 
     if (
-      accountNumber &&
-      (!bankName || !accountName)
+        typeof amount !== "number" ||
+        !Number.isSafeInteger(amount) ||
+        amount < 500
     ) {
-      return res.status(400).json({
-        success: false,
-        message:
-          "Payment bank name and account name are required",
-      });
+        return res.status(400).json({
+            success: false,
+            message: "Minimum deposit is ₦500",
+        });
     }
 
-    // =========================
-    // REFERENCE
-    // =========================
-    const reference =
-      `${normalizedMethod}-${userId.toString()}-${Date.now()}`;
+    if (!Number.isSafeInteger(amount * 100)) {
+        return res.status(400).json({
+            success: false,
+            message: "Invalid deposit amount",
+        });
+    }
 
-    // =========================
-    // CREATE DEPOSIT DATA
-    // =========================
-    const depositData = {
-      user: userId,
+    const user = await User.findById(userId);
 
-      bankName:
-        bankName ||
-        (paymentLink ? "Payment Link" : ""),
+    if (!user) {
+        return res.status(404).json({
+            success: false,
+            message: "User not found",
+        });
+    }
 
-      accountName:
-        accountName ||
-        (paymentLink ? "Payment Link" : ""),
+    if (!user.email) {
+        return res.status(400).json({
+            success: false,
+            message: "Add an email address before depositing",
+        });
+    }
 
-      accountNumber,
-      paymentLink,
+    const reference = `deposit_${crypto.randomUUID()}`;
 
-      expectedAmount: numericAmount,
-
-      method: normalizedMethod,
-
-      reference,
-
-      status: "PENDING",
-
-      reviewStatus: "NONE",
-    };
-
-    console.log("Creating deposit:", {
-      user: userId.toString(),
-      amount: numericAmount,
-      method: normalizedMethod,
-      reference,
+    // Create pending deposit
+    const deposit = await Deposit.create({
+        user: userId,
+        expectedAmount: amount,
+        amount: 0,
+        method: "paystack",
+        reference,
+        paymentReference: "",
+        bankName: "Paystack",
+        accountName: "Paystack Checkout",
+        accountNumber: "",
+        paymentLink: "",
+        status: "PENDING",
+        reviewStatus: "NONE",
     });
 
-    // =========================
-    // CREATE DEPOSIT
-    // =========================
-    const deposit =
-      await Deposit.create(depositData);
+    try {
+        const response = await paystack.post(
+            "/transaction/initialize",
+            {
+                email: user.email,
+                amount: String(amount * 100),
+                currency: "NGN",
+                reference,
+                channels: ["bank_transfer"],
+                metadata: {
+                    userId: String(userId),
+                    depositId: String(deposit._id),
+                    purpose: "wallet_deposit",
+                    nairaAmount: amount,
+                },
+            }
+        );
 
-    console.log(
-      "Deposit created:",
-      deposit._id.toString()
-    );
+        if (!response.data?.status) {
+            throw new Error("Paystack initialization failed");
+        }
 
-    // =========================
-    // RESPONSE
-    // =========================
-    return res.status(201).json({
-      success: true,
-      message:
-        "Deposit account generated successfully",
+        return res.status(201).json({
+            success: true,
+            message: "Deposit initialized successfully",
+            authorizationUrl:
+                response.data.data.authorization_url,
+            accessCode: response.data.data.access_code,
+            reference: response.data.data.reference,
+            deposit,
+        });
 
-      deposit,
-    });
+    } catch (error) {
+        await Deposit.deleteOne({ _id: deposit._id });
 
-  } catch (error) {
-    console.error(
-      "===================================="
-    );
+        console.error(
+            "PAYSTACK INITIALIZATION ERROR:",
+            error.response?.data || error.message
+        );
 
-    console.error(
-      "GENERATE DEPOSIT ERROR"
-    );
-
-    console.error(
-      "Message:",
-      error.message
-    );
-
-    console.error(
-      "Name:",
-      error.name
-    );
-
-    console.error(
-      "Code:",
-      error.code
-    );
-
-    console.error(
-      "Errors:",
-      error.errors
-    );
-
-    console.error(
-      "Stack:",
-      error.stack
-    );
-
-    console.error(
-      "===================================="
-    );
-
-    return res.status(500).json({
-      success: false,
-      message:
-        "Server error creating deposit",
-      error: error.message,
-      name: error.name,
-      code: error.code,
-    });
-  }
+        return res.status(502).json({
+            success: false,
+            message: "Could not initialize Paystack payment",
+        });
+    }
 });
 
 // ============================================================
-const confirmDeposit = asyncHandler(
-  async (req, res) => {
-    try {
-      const { id: userId } =
-        getUserFromRequest(req);
+// VERIFY PAYSTACK DEPOSIT
+// ============================================================
 
-      const { depositId } = req.body;
+const confirmDeposit = asyncHandler(async (req, res) => {
+    const userId = getUserId(req);
+    const { reference } = req.body;
 
-      if (!depositId) {
+    if (
+        typeof reference !== "string" ||
+        !/^deposit_[a-f0-9-]{36}$/i.test(reference)
+    ) {
         return res.status(400).json({
-          success: false,
-          message:
-            "Deposit ID is required",
+            success: false,
+            message: "Invalid payment reference",
         });
-      }
+    }
 
-      const deposit =
-        await Deposit.findById(
-          depositId,
-        );
+    // Find deposit belonging to authenticated user
+    const deposit = await Deposit.findOne({
+        reference,
+        user: userId,
+    });
 
-      if (!deposit) {
+    if (!deposit) {
         return res.status(404).json({
-          success: false,
-          message: "Deposit not found",
+            success: false,
+            message: "Deposit not found",
         });
-      }
-
-      // ========================================================
-      // SECURITY
-      // ========================================================
-      if (
-        deposit.user.toString() !==
-        userId.toString()
-      ) {
-        return res.status(403).json({
-          success: false,
-          message: "Unauthorized",
-        });
-      }
-
-      // ========================================================
-      // ALREADY COMPLETED
-      // ========================================================
-      if (
-        deposit.status === "COMPLETED"
-      ) {
-        return res.status(400).json({
-          success: false,
-          message:
-            "Deposit already completed",
-        });
-      }
-
-      // ========================================================
-      // ALREADY REJECTED
-      // ========================================================
-      if (
-        deposit.status === "FAILED"
-      ) {
-        return res.status(400).json({
-          success: false,
-          message:
-            "Deposit has been rejected",
-        });
-      }
-
-      // ========================================================
-      // DO NOT CREDIT HERE
-      // ========================================================
-      //
-      // The user is only informing the system that they have
-      // supposedly made the payment.
-      //
-      // Admin must verify the receipt and approve it.
-      // ========================================================
-      deposit.reviewStatus =
-        "PENDING_REVIEW";
-
-      await deposit.save();
-
-      // ========================================================
-      // NOTIFY ADMIN
-      // ========================================================
-      if (req.io) {
-        req.io.emit(
-          "admin:deposit-review",
-          {
-            depositId:
-              deposit._id,
-            userId:
-              userId.toString(),
-          },
-        );
-      }
-
-      return res.status(200).json({
-        success: true,
-        message:
-          "Payment submitted for admin review",
-        deposit,
-      });
-    } catch (err) {
-      console.error(
-        "CONFIRM DEPOSIT ERROR:",
-        err,
-      );
-
-      return res.status(500).json({
-        success: false,
-        message:
-          "Failed to submit deposit for review",
-        error: err.message,
-      });
     }
-  },
-);
 
-// ============================================================
-// GET DEPOSIT HISTORY
-// ============================================================
-const getDepositHistory = asyncHandler(
-  async (req, res) => {
-    try {
-      const { id: userId } =
-        getUserFromRequest(req);
+    // Already credited
+    if (deposit.status === "COMPLETED") {
+        const user = await User.findById(userId).select("coins");
 
-      const history =
-        await Deposit.find({
-          user: userId,
-        }).sort({
-          createdAt: -1,
-        });
-
-      return res.status(200).json({
-        success: true,
-        deposits: history,
-      });
-    } catch (err) {
-      console.error(
-        "GET DEPOSIT HISTORY ERROR:",
-        err,
-      );
-
-      return res.status(500).json({
-        success: false,
-        message:
-          "Failed to get deposit history",
-        error: err.message,
-      });
-    }
-  },
-);
-
-// ============================================================
-// MONNIFY WEBHOOK
-// ============================================================
-// This is separate from manual receipt approval.
-//
-// If you use Monnify virtual accounts, Monnify can automatically
-// confirm the payment.
-//
-// IMPORTANT:
-//
-// The webhook should be protected using Monnify's recommended
-// signature/authentication verification in production.
-// ============================================================
-const virtualAccountWebhook =
-  asyncHandler(async (req, res) => {
-    try {
-      const {
-        eventType,
-        eventData,
-      } = req.body;
-
-      // ========================================================
-      // IGNORE OTHER EVENTS
-      // ========================================================
-      if (
-        eventType !==
-        "SUCCESSFUL_TRANSACTION"
-      ) {
-        return res.sendStatus(200);
-      }
-
-      if (!eventData) {
-        return res.sendStatus(200);
-      }
-
-      const {
-        accountReference,
-        amountPaid,
-        paymentReference,
-      } = eventData;
-
-      // ========================================================
-      // VALIDATE REFERENCE
-      // ========================================================
-      if (!accountReference) {
-        console.error(
-          "MONNIFY WEBHOOK: Missing accountReference",
-        );
-
-        return res.sendStatus(200);
-      }
-
-      // ========================================================
-      // VALIDATE AMOUNT
-      // ========================================================
-      const paidAmount =
-        Number(amountPaid);
-
-      if (
-        !Number.isFinite(paidAmount) ||
-        paidAmount <= 0
-      ) {
-        console.error(
-          "MONNIFY WEBHOOK: Invalid amount:",
-          amountPaid,
-        );
-
-        return res.sendStatus(200);
-      }
-
-      // ========================================================
-      // FIND DEPOSIT
-      // ========================================================
-      const deposit =
-        await Deposit.findOne({
-          reference:
-            accountReference,
-        });
-
-      if (!deposit) {
-        console.warn(
-          "MONNIFY WEBHOOK: Deposit not found:",
-          accountReference,
-        );
-
-        return res.sendStatus(200);
-      }
-
-      // ========================================================
-      // PREVENT DOUBLE CREDIT
-      // ========================================================
-      if (
-        deposit.status ===
-        "COMPLETED"
-      ) {
-        return res.sendStatus(200);
-      }
-
-      // ========================================================
-      // EXPECTED AMOUNT
-      // ========================================================
-      const expectedAmount =
-        Number(
-          deposit.expectedAmount,
-        );
-
-      // ========================================================
-      // AMOUNT MISMATCH
-      // ========================================================
-      if (
-        Number.isFinite(
-          expectedAmount,
-        ) &&
-        paidAmount !== expectedAmount
-      ) {
-        console.warn(
-          "MONNIFY WEBHOOK: Amount mismatch",
-          {
-            depositId:
-              deposit._id,
-            expectedAmount,
-            paidAmount,
-          },
-        );
-
-        deposit.paymentReference =
-          paymentReference || "";
-
-        deposit.reviewStatus =
-          "PENDING_REVIEW";
-
-        await deposit.save();
-
-        return res.sendStatus(200);
-      }
-
-      // ========================================================
-      // COMPLETE DEPOSIT
-      // ========================================================
-      deposit.status = "COMPLETED";
-
-      deposit.amount =
-        paidAmount;
-
-      deposit.paymentReference =
-        paymentReference || "";
-
-      deposit.reviewStatus =
-        "APPROVED";
-
-      await deposit.save();
-
-      // ========================================================
-      // CREDIT WALLET
-      // ========================================================
-      const result =
-        await updateCoins({
-          userId:
-            deposit.user.toString(),
-          amount:
-            paidAmount,
-          type: "DEPOSIT",
-          description: `Monnify deposit (${
-            paymentReference ||
-            "N/A"
-          })`,
-        });
-
-      // ========================================================
-      // SOCKET UPDATE
-      // ========================================================
-      if (req.io) {
-        req.io
-          .to(
-            deposit.user.toString(),
-          )
-          .emit(
-            "wallet:update",
-            {
-              coins:
-                result.coins,
-              depositId:
-                deposit._id,
-            },
-          );
-      }
-
-      return res.sendStatus(200);
-    } catch (err) {
-      console.error(
-        "MONNIFY WEBHOOK ERROR:",
-        err,
-      );
-
-      return res.status(500).json({
-        success: false,
-        message:
-          "Webhook failed",
-      });
-    }
-  });
-
-// ============================================================
-// UPLOAD RECEIPT
-// ============================================================
-const uploadReceipt = asyncHandler(
-  async (req, res) => {
-    try {
-      const { id: userId } =
-        getUserFromRequest(req);
-
-      const { depositId } = req.body;
-
-      // ========================================================
-      // VALIDATE DEPOSIT ID
-      // ========================================================
-      if (!depositId) {
-        return res.status(400).json({
-          success: false,
-          message:
-            "Deposit ID required",
-        });
-      }
-
-      // ========================================================
-      // VALIDATE FILE
-      // ========================================================
-      if (!req.file) {
-        return res.status(400).json({
-          success: false,
-          message:
-            "No receipt file uploaded",
-        });
-      }
-
-      // ========================================================
-      // FIND DEPOSIT
-      // ========================================================
-      const deposit =
-        await Deposit.findById(
-          depositId,
-        );
-
-      if (!deposit) {
-        return res.status(404).json({
-          success: false,
-          message:
-            "Deposit not found",
-        });
-      }
-
-      // ========================================================
-      // SECURITY
-      // ========================================================
-      if (
-        deposit.user.toString() !==
-        userId.toString()
-      ) {
-        return res.status(403).json({
-          success: false,
-          message: "Unauthorized",
-        });
-      }
-
-      // ========================================================
-      // PREVENT UPLOAD AFTER COMPLETION
-      // ========================================================
-      if (
-        deposit.status ===
-        "COMPLETED"
-      ) {
-        return res.status(400).json({
-          success: false,
-          message:
-            "This deposit has already been completed",
-        });
-      }
-
-      // ========================================================
-      // PREVENT UPLOAD AFTER REJECTION
-      // ========================================================
-      if (
-        deposit.status ===
-        "FAILED"
-      ) {
-        return res.status(400).json({
-          success: false,
-          message:
-            "This deposit has been rejected",
-        });
-      }
-
-      // ========================================================
-      // PREVENT DUPLICATE RECEIPT
-      // ========================================================
-      if (deposit.receipt) {
-        return res.status(400).json({
-          success: false,
-          message:
-            "Receipt already uploaded",
-        });
-      }
-
-      // ========================================================
-      // SAVE RECEIPT
-      // ========================================================
-      deposit.receipt =
-        req.file.path;
-
-      deposit.reviewStatus =
-        "PENDING_REVIEW";
-
-      await deposit.save();
-
-      // ========================================================
-      // NOTIFY ADMIN
-      // ========================================================
-      if (req.io) {
-        req.io.emit(
-          "admin:new-receipt",
-          {
-            depositId:
-              deposit._id,
-            userId:
-              userId.toString(),
-          },
-        );
-      }
-
-      return res.status(200).json({
-        success: true,
-        message:
-          "Receipt uploaded successfully",
-        deposit,
-      });
-    } catch (err) {
-      console.error(
-        "UPLOAD RECEIPT ERROR:",
-        err,
-      );
-
-      return res.status(500).json({
-        success: false,
-        message:
-          "Failed to upload receipt",
-        error: err.message,
-      });
-    }
-  },
-);
-
-// ============================================================
-// ADMIN: GET PAYMENT SETTINGS
-// ============================================================
-const getPaymentSettings =
-  asyncHandler(async (req, res) => {
-    try {
-      const payment =
-        await Payment.findOne().sort({
-          updatedAt: -1,
-        });
-
-      if (!payment) {
         return res.status(200).json({
-          success: true,
-          data: {
-            bankName: "",
-            accountName: "",
-            accountNumber: "",
-            paymentLink: "",
-          },
+            success: true,
+            alreadyCredited: true,
+            message: "Deposit already completed",
+            coins: user?.coins || 0,
+            deposit,
         });
-      }
-
-      return res.status(200).json({
-        success: true,
-        data: {
-          bankName:
-            payment.bankName || "",
-          accountName:
-            payment.accountName || "",
-          accountNumber:
-            payment.accountNumber ||
-            "",
-          paymentLink:
-            payment.paymentLink || "",
-        },
-      });
-    } catch (err) {
-      console.error(
-        "GET PAYMENT SETTINGS ERROR:",
-        err,
-      );
-
-      return res.status(500).json({
-        success: false,
-        message:
-          "Failed to get payment settings",
-      });
     }
-  });
 
-// ============================================================
-const updatePaymentSettings =
-  asyncHandler(async (req, res) => {
+    if (deposit.status === "PROCESSING") {
+        return res.status(409).json({
+            success: false,
+            message: "Deposit is currently being processed",
+        });
+    }
+
+    if (deposit.status === "FAILED") {
+        return res.status(400).json({
+            success: false,
+            message: "This deposit has failed",
+        });
+    }
+
+    // Verify directly with Paystack
+    let payment;
+
     try {
-      const {
-        bankName,
-        accountName,
-        accountNumber,
-        paymentLink,
-      } = req.body;
+        const response = await paystack.get(
+            `/transaction/verify/${encodeURIComponent(reference)}`
+        );
 
-      // ========================================================
-      // VALIDATION
-      // ========================================================
-      if (
-        !bankName ||
-        !bankName.trim()
-      ) {
-        return res.status(400).json({
-          success: false,
-          message:
-            "Bank name is required",
+        if (!response.data?.status) {
+            return res.status(400).json({
+                success: false,
+                message: "Could not verify payment",
+            });
+        }
+
+        payment = response.data.data;
+
+    } catch (error) {
+        console.error(
+            "PAYSTACK VERIFICATION ERROR:",
+            error.response?.data || error.message
+        );
+
+        return res.status(502).json({
+            success: false,
+            message: "Payment verification failed",
         });
-      }
-
-      if (
-        !accountName ||
-        !accountName.trim()
-      ) {
-        return res.status(400).json({
-          success: false,
-          message:
-            "Account name is required",
-        });
-      }
-
-      if (
-        !accountNumber ||
-        !accountNumber.trim()
-      ) {
-        return res.status(400).json({
-          success: false,
-          message:
-            "Account number is required",
-        });
-      }
-
-      // ========================================================
-      // FIND EXISTING SETTINGS
-      // ========================================================
-      let payment =
-        await Payment.findOne();
-
-      // ========================================================
-      // CREATE IF NOT FOUND
-      // ========================================================
-      if (!payment) {
-        payment =
-          new Payment();
-      }
-
-      // ========================================================
-      // SAVE SETTINGS
-      // ========================================================
-      payment.bankName =
-        bankName.trim();
-
-      payment.accountName =
-        accountName.trim();
-
-      payment.accountNumber =
-        accountNumber.trim();
-
-      payment.paymentLink =
-        paymentLink?.trim() || "";
-
-      await payment.save();
-
-      // ========================================================
-      // RESPONSE
-      // ========================================================
-      return res.status(200).json({
-        success: true,
-        message:
-          "Payment settings saved successfully",
-        data: {
-          bankName:
-            payment.bankName,
-          accountName:
-            payment.accountName,
-          accountNumber:
-            payment.accountNumber,
-          paymentLink:
-            payment.paymentLink ||
-            "",
-        },
-      });
-    } catch (err) {
-      console.error(
-        "UPDATE PAYMENT SETTINGS ERROR:",
-        err,
-      );
-
-      return res.status(500).json({
-        success: false,
-        message:
-          "Failed to save payment settings",
-      });
     }
-  });
+
+    // Validate successful payment
+    if (
+        payment.status !== "success" ||
+        payment.currency !== "NGN" ||
+        payment.reference !== reference
+    ) {
+        return res.status(400).json({
+            success: false,
+            message: "Payment has not been confirmed",
+        });
+    }
+
+    // Validate metadata
+    const metadata = payment.metadata || {};
+
+    if (
+        String(metadata.userId) !== String(userId) ||
+        String(metadata.depositId) !== String(deposit._id) ||
+        metadata.purpose !== "wallet_deposit"
+    ) {
+        return res.status(400).json({
+            success: false,
+            message: "Payment ownership validation failed",
+        });
+    }
+
+    // Validate amount against original deposit
+    const expectedKobo = deposit.expectedAmount * 100;
+
+    if (
+        payment.amount !== expectedKobo ||
+        metadata.nairaAmount !== deposit.expectedAmount
+    ) {
+        return res.status(400).json({
+            success: false,
+            message: "Payment amount does not match deposit",
+        });
+    }
+
+    // Convert Naira into coins
+    const coins = deposit.expectedAmount / NAIRA_PER_COIN;
+
+    if (
+        !Number.isSafeInteger(coins) ||
+        coins <= 0
+    ) {
+        return res.status(400).json({
+            success: false,
+            message: "Invalid coin conversion",
+        });
+    }
+
+    // Atomic claim: only one verification can process this deposit
+    const claimedDeposit = await Deposit.findOneAndUpdate(
+        {
+            _id: deposit._id,
+            user: userId,
+            status: "PENDING",
+        },
+        {
+            $set: {
+                status: "PROCESSING",
+                paymentReference: reference,
+            },
+        },
+        { new: true }
+    );
+
+    if (!claimedDeposit) {
+        const latest = await Deposit.findById(deposit._id);
+
+        return res.status(409).json({
+            success: false,
+            message: "Deposit is already being processed",
+            status: latest?.status,
+        });
+    }
+
+    try {
+        // Credit user's coins
+        const result = await updateCoins({
+            userId: String(userId),
+            amount: coins,
+            type: "DEPOSIT",
+            description: `Paystack deposit ${reference}`,
+        });
+
+        // Mark deposit as completed
+        claimedDeposit.status = "COMPLETED";
+        claimedDeposit.reviewStatus = "APPROVED";
+        claimedDeposit.amount = deposit.expectedAmount;
+
+        await claimedDeposit.save();
+
+        // Notify connected user
+        if (req.io) {
+            req.io.to(String(userId)).emit("wallet:update", {
+                coins: result.coins,
+                depositId: claimedDeposit._id,
+                status: "COMPLETED",
+            });
+        }
+
+        return res.status(200).json({
+            success: true,
+            message: "Deposit completed successfully",
+            coins: result.coins,
+            creditedCoins: coins,
+            deposit: claimedDeposit,
+            transaction: result.transaction,
+        });
+
+    } catch (error) {
+        console.error("DEPOSIT CREDIT ERROR:", error);
+
+        // Allow retry if coin credit failed.
+        // Do not reset if credit may already have succeeded.
+        return res.status(500).json({
+            success: false,
+            message: "Payment verified but wallet processing requires attention",
+            reference,
+        });
+    }
+});
 
 // ============================================================
-// EXPORT
+// GET USER DEPOSIT HISTORY
 // ============================================================
+
+const getDepositHistory = asyncHandler(async (req, res) => {
+    const userId = getUserId(req);
+
+    const deposits = await Deposit.find({
+        user: userId,
+    }).sort({
+        createdAt: -1,
+    });
+
+    return res.status(200).json({
+        success: true,
+        deposits,
+    });
+});
+
 module.exports = {
-  generateDepositAccount,
-  confirmDeposit,
-  getDepositHistory,
-  virtualAccountWebhook,
-  uploadReceipt,
-
-  // ADMIN PAYMENT SETTINGS
-  getPaymentSettings,
-  updatePaymentSettings,
+    generateDepositAccount,
+    confirmDeposit,
+    getDepositHistory,
 };

@@ -406,6 +406,4 @@ groupSchema.methods.toggleRewards = function () {
 
 /* ================= EXPORT ================= */
 
-module.exports =
-  mongoose.models.Group ||
-  mongoose.model("Group", GroupSchema);
+module.exports = mongoose.model("Group", groupSchema);

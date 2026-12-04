@@ -3,6 +3,7 @@ const mongoose = require("mongoose");
 
 const tournamentSchema = new mongoose.Schema(
   {
+    // Basic Information
     name: {
       type: String,
       required: true,
@@ -25,13 +26,14 @@ const tournamentSchema = new mongoose.Schema(
       default: "",
     },
 
+    // Organizer
     organizer: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
       required: true,
-      index: true,
     },
 
+    // Tournament Configuration
     sport: {
       type: String,
       enum: ["football"],
@@ -44,6 +46,7 @@ const tournamentSchema = new mongoose.Schema(
       default: "five_a_side",
     },
 
+    // Location
     location: {
       country: {
         type: String,
@@ -69,6 +72,7 @@ const tournamentSchema = new mongoose.Schema(
       },
     },
 
+    // Tournament Dates
     startDate: {
       type: Date,
       default: null,
@@ -89,6 +93,7 @@ const tournamentSchema = new mongoose.Schema(
       default: null,
     },
 
+    // Registration
     registrationFee: {
       type: Number,
       required: true,
@@ -98,8 +103,8 @@ const tournamentSchema = new mongoose.Schema(
 
     currency: {
       type: String,
-      default: "NGN",
       enum: ["NGN"],
+      default: "NGN",
     },
 
     maxTeams: {
@@ -129,6 +134,7 @@ const tournamentSchema = new mongoose.Schema(
       min: 1,
     },
 
+    // Prize Money
     winnerPrize: {
       type: Number,
       default: 150000,
@@ -147,15 +153,18 @@ const tournamentSchema = new mongoose.Schema(
       min: 0,
     },
 
+    // Tournament Rules
     rules: {
       rollingSubstitutions: {
         type: Boolean,
         default: true,
       },
+
       knockoutPenaltyShootout: {
         type: Boolean,
         default: true,
       },
+
       lateArrivalGraceMinutes: {
         type: Number,
         default: 10,
@@ -163,6 +172,7 @@ const tournamentSchema = new mongoose.Schema(
       },
     },
 
+    // Tournament Status
     status: {
       type: String,
       enum: [
@@ -174,7 +184,6 @@ const tournamentSchema = new mongoose.Schema(
         "cancelled",
       ],
       default: "draft",
-      index: true,
     },
 
     visibility: {
@@ -183,6 +192,7 @@ const tournamentSchema = new mongoose.Schema(
       default: "public",
     },
 
+    // Media
     banner: {
       type: String,
       default: "",
@@ -193,11 +203,13 @@ const tournamentSchema = new mongoose.Schema(
       default: "",
     },
 
+    // Publishing
     published: {
       type: Boolean,
       default: false,
     },
 
+    // Audit Information
     createdBy: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
@@ -210,10 +222,14 @@ const tournamentSchema = new mongoose.Schema(
       default: null,
     },
   },
-  { timestamps: true }
+  {
+    timestamps: true,
+  }
 );
 
+// Indexes
 tournamentSchema.index({ status: 1, startDate: 1 });
 tournamentSchema.index({ organizer: 1, createdAt: -1 });
 
+// Export Model
 module.exports = mongoose.model("Tournament", tournamentSchema);

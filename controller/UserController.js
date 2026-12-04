@@ -590,12 +590,19 @@ const searchUsers = asyncHandler(async (req, res) => {
     });
   }
 
+  const escapedQuery = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const formattedPhone = formatPhone(q);
 
   const searchConditions = [
     {
       name: {
-        $regex: q,
+        $regex: escapedQuery,
+        $options: "i",
+      },
+    },
+    {
+      email: {
+        $regex: escapedQuery,
         $options: "i",
       },
     },
@@ -615,7 +622,7 @@ const searchUsers = asyncHandler(async (req, res) => {
   const users = await User.find({
     $or: searchConditions,
   })
-    .select("_id name avatar phone online")
+    .select("_id name email avatar phone online")
     .limit(20);
 
   res.json({

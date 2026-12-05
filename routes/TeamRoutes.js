@@ -12,6 +12,8 @@ const {
   getAllTeams,
   getTeamById,
   getTeamDashboard,
+  getTeamFixtures,
+  saveMatchdaySquad,
   updateTeam,
 } = require("../controller/TeamController");
 
@@ -106,6 +108,18 @@ router.get(
   getTeamDashboard
 );
 
+router.get(
+  "/:teamId/fixtures",
+  teamAuth({ permission: "team.view" }),
+  getTeamFixtures
+);
+
+router.put(
+  "/:teamId/matches/:matchId/squad",
+  teamAuth({ permission: "matches.manage" }),
+  saveMatchdaySquad
+);
+
 // Get a particular team
 router.get(
   "/:teamId",
@@ -114,10 +128,24 @@ router.get(
 );
 
 // Update team details
-router.put(
-  "/:teamId",
-  teamAuth({ permission: "team.update" }),
-  updateTeam
-);
+router.put("/:teamId", (req, res, next) => {
+  if (!req.is("multipart/form-data")) {
+    return next();
+  }
+
+  upload.single("logo")(req, res, (error) => {
+    if (!error) return next();
+
+    const message =
+      error.code === "LIMIT_FILE_SIZE"
+        ? "Team logo must be 10 MB or smaller"
+        : error.message || "Unable to upload team logo";
+
+    return res.status(400).json({
+      success: false,
+      message,
+    });
+  });
+}, teamAuth({ permission: "team.update" }), updateTeam);
 
 module.exports = router;

@@ -485,6 +485,10 @@ const updateTeam = async (req, res) => {
       }
     });
 
+    if (req.file?.path || req.file?.secure_url) {
+      updates.logo = req.file.path || req.file.secure_url;
+    }
+
     if (Object.keys(updates).length === 0) {
       return res.status(400).json({
         success: false,
@@ -525,6 +529,188 @@ const updateTeam = async (req, res) => {
   }
 };
 
+
+// ========================================
+// GET TEAM FIXTURES
+// ========================================
+const getTeamFixtures = async (req, res) => {
+  try {
+    const teamId = req.teamId;
+
+    const tournamentTeams = await TournamentTeam.find({
+      team: teamId,
+      status: "approved",
+    })
+      .select("_id tournament team teamName teamLogo registeredPlayers")
+      .populate(
+        "registeredPlayers",
+        "fullName jerseyNumber position registrationStatus photo"
+      )
+      .lean();
+
+    const tournamentTeamIds = tournamentTeams.map((item) => item._id);
+
+    if (tournamentTeamIds.length === 0) {
+      return res.status(200).json({
+        success: true,
+        fixtures: [],
+      });
+    }
+
+    const fixtures = await TournamentMatch.find({
+      $or: [
+        { homeTeam: { $in: tournamentTeamIds } },
+        { awayTeam: { $in: tournamentTeamIds } },
+      ],
+      isBye: false,
+    })
+      .populate("tournament", "name startDate endDate status")
+      .populate({
+        path: "homeTeam",
+        select: "teamName teamLogo team registeredPlayers",
+        populate: {
+          path: "registeredPlayers",
+          select: "fullName jerseyNumber position registrationStatus photo",
+        },
+      })
+      .populate({
+        path: "awayTeam",
+        select: "teamName teamLogo team registeredPlayers",
+        populate: {
+          path: "registeredPlayers",
+          select: "fullName jerseyNumber position registrationStatus photo",
+        },
+      })
+      .populate("lineups.player", "fullName jerseyNumber position photo")
+      .populate("referee", "name email")
+      .sort({ scheduledAt: 1, matchNumber: 1 })
+      .lean();
+
+    return res.status(200).json({
+      success: true,
+      fixtures,
+    });
+  } catch (error) {
+    console.error("Get Team Fixtures Error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Failed to fetch team fixtures",
+    });
+  }
+};
+
+const saveMatchdaySquad = async (req, res) => {
+  try {
+    const { teamId, matchId } = req.params;
+    const { playerIds } = req.body;
+
+    if (!mongoose.isValidObjectId(matchId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid match ID.",
+      });
+    }
+
+    if (
+      !Array.isArray(playerIds) ||
+      playerIds.length > 7 ||
+      playerIds.some((id) => !mongoose.isValidObjectId(id)) ||
+      new Set(playerIds.map(String)).size !== playerIds.length
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Select up to 7 unique registered players.",
+      });
+    }
+
+    const match = await TournamentMatch.findById(matchId);
+
+    if (!match || match.isBye) {
+      return res.status(404).json({
+        success: false,
+        message: "Match not found.",
+      });
+    }
+
+    if (["live", "completed", "cancelled", "walkover"].includes(match.status)) {
+      return res.status(400).json({
+        success: false,
+        message: "The matchday squad can no longer be changed.",
+      });
+    }
+
+    const registration = await TournamentTeam.findOne({
+      team: teamId,
+      tournament: match.tournament,
+      status: "approved",
+      _id: { $in: [match.homeTeam, match.awayTeam] },
+    }).select("_id registeredPlayers");
+
+    if (!registration) {
+      return res.status(403).json({
+        success: false,
+        message: "This match is not assigned to your team.",
+      });
+    }
+
+    const registeredPlayerIds = registration.registeredPlayers.map(String);
+    const selectedIds = playerIds.map(String);
+    const allRegistered = selectedIds.every((id) =>
+      registeredPlayerIds.includes(id)
+    );
+
+    if (!allRegistered) {
+      return res.status(400).json({
+        success: false,
+        message: "Squad selections must come from this tournament's roster.",
+      });
+    }
+
+    const activePlayers = await Player.countDocuments({
+      _id: { $in: selectedIds },
+      team: teamId,
+      registrationStatus: "active",
+    });
+
+    if (activePlayers !== selectedIds.length) {
+      return res.status(400).json({
+        success: false,
+        message: "Only active players from your team can be selected.",
+      });
+    }
+
+    const existingLineups = (match.lineups || []).filter(
+      (entry) =>
+        entry.team.toString() !== registration._id.toString()
+    );
+
+    match.lineups = [
+      ...existingLineups,
+      ...selectedIds.map((player) => ({
+        team: registration._id,
+        player,
+      })),
+    ];
+    await match.save();
+
+    await match.populate(
+      "lineups.player",
+      "fullName jerseyNumber position photo"
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: "Matchday squad saved successfully.",
+      data: match,
+    });
+  } catch (error) {
+    console.error("Save Matchday Squad Error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Failed to save matchday squad.",
+    });
+  }
+};
 
 // ========================================
 // GET TEAM DASHBOARD
@@ -651,5 +837,7 @@ module.exports = {
   getAllTeams,
   getTeamById,
   getTeamDashboard,
+  getTeamFixtures,
+  saveMatchdaySquad,
   updateTeam,
 };

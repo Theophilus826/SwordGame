@@ -4,14 +4,15 @@ const mongoose = require("mongoose");
 const Player = require("../models/Player");
 const Team = require("../models/Team");
 const PlayerTransfer = require("../models/PlayerTransfer");
-// const TeamManagement = require("../models/TeamManagement");
+const TeamMembership = require("../models/TeamMembership");
 
 // Check if the user manages the receiving team.
 const canManageTeam = async (userId, teamId) => {
-  const assignment = await TeamManagement.findOne({
+  const assignment = await TeamMembership.findOne({
     user: userId,
     team: teamId,
-    status: "active",
+    status: "accepted",
+    isActive: true,
     role: { $in: ["manager", "coach"] },
   });
 

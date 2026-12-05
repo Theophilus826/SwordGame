@@ -47,6 +47,21 @@ const tournamentMatchSchema = new mongoose.Schema(
       default: null,
     },
 
+    lineups: [
+      {
+        team: {
+          type: mongoose.Schema.Types.ObjectId,
+          ref: "TournamentTeam",
+          required: true,
+        },
+        player: {
+          type: mongoose.Schema.Types.ObjectId,
+          ref: "Player",
+          required: true,
+        },
+      },
+    ],
+
     // Match Scores
     homeScore: {
       type: Number,

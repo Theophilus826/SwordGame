@@ -172,7 +172,136 @@ const verifyWalletFunding = asyncHandler(async (req, res) => {
     });
 });
 
+
+const handlePaystackWebhook = asyncHandler(async (req, res) => {
+    // 1. Authenticate the GameChat forwarding server
+    const receivedSecret = req.get("x-gamechat-webhook-secret");
+    const expectedSecret = process.env.GAMECHAT_WEBHOOK_SECRET;
+
+    if (
+        !receivedSecret ||
+        !expectedSecret ||
+        receivedSecret.length !== expectedSecret.length ||
+        !crypto.timingSafeEqual(
+            Buffer.from(receivedSecret),
+            Buffer.from(expectedSecret)
+        )
+    ) {
+        return res.status(401).json({
+            success: false,
+            message: "Unauthorized webhook",
+        });
+    }
+
+    // 2. Extract the original Paystack reference
+    const reference = req.body?.data?.reference;
+
+    if (typeof reference !== "string" || !reference.trim()) {
+        return res.status(400).json({
+            success: false,
+            message: "Missing payment reference",
+        });
+    }
+
+    // 3. Verify the transaction directly with Paystack.
+    // Never rely only on the forwarded webhook payload.
+    const response = await paystack.get(
+        `/transaction/verify/${encodeURIComponent(reference)}`
+    );
+
+    const payment = response.data?.data;
+
+    if (
+        !response.data?.status ||
+        !payment ||
+        payment.status !== "success" ||
+        payment.currency !== "NGN"
+    ) {
+        return res.status(400).json({
+            success: false,
+            message: "Paystack payment verification failed",
+        });
+    }
+
+    // 4. Validate the original payment metadata
+    const userId = payment.metadata?.userId;
+    const nairaAmount = payment.metadata?.nairaAmount;
+
+    if (
+        !userId ||
+        payment.metadata?.purpose !== "wallet_funding" ||
+        !Number.isSafeInteger(nairaAmount) ||
+        nairaAmount < 100 ||
+        payment.amount !== nairaAmount * 100
+    ) {
+        return res.status(400).json({
+            success: false,
+            message: "Invalid wallet funding details",
+        });
+    }
+
+    // 5. Convert the verified amount to coins
+    const coins = nairaAmount / NAIRA_PER_COIN;
+
+    if (!Number.isSafeInteger(coins) || coins <= 0) {
+        return res.status(400).json({
+            success: false,
+            message: "Invalid coin conversion",
+        });
+    }
+
+    // 6. Check whether this payment was already credited
+    const description = `Paystack funding ${reference}`;
+
+    const existing = await CoinTransaction.findOne({
+        type: "PAYSTACK_FUNDING",
+        description,
+    });
+
+    if (existing) {
+        return res.status(200).json({
+            success: true,
+            message: "Payment already credited",
+            alreadyCredited: true,
+        });
+    }
+
+    // 7. Credit the correct user's wallet
+    const user = await User.findById(userId);
+
+    if (!user) {
+        return res.status(404).json({
+            success: false,
+            message: "Wallet owner not found",
+        });
+    }
+
+    const result = await updateCoins({
+        userId,
+        amount: coins,
+        type: "PAYSTACK_FUNDING",
+        description,
+    });
+
+    console.log("✅ GAMECHAT WALLET CREDITED:", {
+        reference,
+        userId,
+        nairaAmount,
+        coins,
+    });
+
+    return res.status(200).json({
+        success: true,
+        message: "Wallet funded successfully",
+        reference,
+        coins,
+        transaction: result.transaction,
+    });
+});
+
+
 module.exports = {
     initializeWalletFunding,
     verifyWalletFunding,
+    handlePaystackWebhook,
 };

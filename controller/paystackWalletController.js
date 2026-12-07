@@ -173,8 +173,9 @@ const verifyWalletFunding = asyncHandler(async (req, res) => {
 });
 
 
+
 const handlePaystackWebhook = asyncHandler(async (req, res) => {
-    // 1. Authenticate the GameChat forwarding server
+    // 1. Authenticate forwarding server
     const receivedSecret = req.get("x-gamechat-webhook-secret");
     const expectedSecret = process.env.GAMECHAT_WEBHOOK_SECRET;
 
@@ -193,18 +194,20 @@ const handlePaystackWebhook = asyncHandler(async (req, res) => {
         });
     }
 
-    // 2. Extract the original Paystack reference
+    // 2. Extract reference
     const reference = req.body?.data?.reference;
 
-    if (typeof reference !== "string" || !reference.trim()) {
+    if (
+        typeof reference !== "string" ||
+        !/^deposit_[a-f0-9-]{36}$/i.test(reference)
+    ) {
         return res.status(400).json({
             success: false,
-            message: "Missing payment reference",
+            message: "Invalid deposit reference",
         });
     }
 
-    // 3. Verify the transaction directly with Paystack.
-    // Never rely only on the forwarded webhook payload.
+    // 3. Verify directly with Paystack
     const response = await paystack.get(
         `/transaction/verify/${encodeURIComponent(reference)}`
     );
@@ -215,7 +218,8 @@ const handlePaystackWebhook = asyncHandler(async (req, res) => {
         !response.data?.status ||
         !payment ||
         payment.status !== "success" ||
-        payment.currency !== "NGN"
+        payment.currency !== "NGN" ||
+        payment.reference !== reference
     ) {
         return res.status(400).json({
             success: false,
@@ -223,81 +227,141 @@ const handlePaystackWebhook = asyncHandler(async (req, res) => {
         });
     }
 
-    // 4. Validate the original payment metadata
-    const userId = payment.metadata?.userId;
-    const nairaAmount = payment.metadata?.nairaAmount;
+    // 4. Find the original deposit
+    const deposit = await Deposit.findOne({ reference });
+
+    if (!deposit) {
+        return res.status(404).json({
+            success: false,
+            message: "Deposit not found",
+        });
+    }
+
+    // 5. Validate original Paystack metadata
+    const metadata = payment.metadata || {};
 
     if (
-        !userId ||
-        payment.metadata?.purpose !== "wallet_funding" ||
-        !Number.isSafeInteger(nairaAmount) ||
-        nairaAmount < 100 ||
-        payment.amount !== nairaAmount * 100
+        String(metadata.userId) !== String(deposit.user) ||
+        String(metadata.depositId) !== String(deposit._id) ||
+        metadata.purpose !== "wallet_deposit" ||
+        Number(metadata.nairaAmount) !== deposit.expectedAmount ||
+        payment.amount !== deposit.expectedAmount * 100
     ) {
+        console.error("DEPOSIT VALIDATION FAILED:", {
+            reference,
+            purpose: metadata.purpose,
+            userMatches:
+                String(metadata.userId) === String(deposit.user),
+            depositMatches:
+                String(metadata.depositId) === String(deposit._id),
+            expectedAmount: deposit.expectedAmount,
+            paymentAmount: payment.amount,
+        });
+
         return res.status(400).json({
             success: false,
             message: "Invalid wallet funding details",
         });
     }
 
-    // 5. Convert the verified amount to coins
-    const coins = nairaAmount / NAIRA_PER_COIN;
+    // 6. Prevent duplicate credits
+    if (deposit.status === "COMPLETED") {
+        return res.status(200).json({
+            success: true,
+            message: "Deposit already credited",
+            alreadyCredited: true,
+        });
+    }
+
+    if (
+        deposit.status === "PROCESSING" ||
+        deposit.status === "FAILED"
+    ) {
+        return res.status(200).json({
+            success: true,
+            message: `Deposit is ${deposit.status.toLowerCase()}`,
+        });
+    }
+
+    // 7. Atomically claim this pending deposit
+    const claimedDeposit = await Deposit.findOneAndUpdate(
+        {
+            _id: deposit._id,
+            reference,
+            status: "PENDING",
+        },
+        {
+            $set: {
+                status: "PROCESSING",
+                paymentReference: reference,
+            },
+        },
+        { new: true }
+    );
+
+    if (!claimedDeposit) {
+        return res.status(200).json({
+            success: true,
+            message: "Deposit is already being processed",
+        });
+    }
+
+    // 8. Convert Naira to coins
+    const coins = deposit.expectedAmount / NAIRA_PER_COIN;
 
     if (!Number.isSafeInteger(coins) || coins <= 0) {
-        return res.status(400).json({
+        console.error("INVALID DEPOSIT COIN CONVERSION:", reference);
+
+        return res.status(500).json({
             success: false,
             message: "Invalid coin conversion",
         });
     }
 
-    // 6. Check whether this payment was already credited
-    const description = `Paystack funding ${reference}`;
+    try {
+        // 9. Credit the wallet
+        const result = await updateCoins({
+            userId: String(deposit.user),
+            amount: coins,
+            type: "DEPOSIT",
+            description: `Paystack deposit ${reference}`,
+        });
 
-    const existing = await CoinTransaction.findOne({
-        type: "PAYSTACK_FUNDING",
-        description,
-    });
+        // 10. Mark deposit completed
+        claimedDeposit.status = "COMPLETED";
+        claimedDeposit.reviewStatus = "APPROVED";
+        claimedDeposit.amount = deposit.expectedAmount;
 
-    if (existing) {
+        await claimedDeposit.save();
+
+        console.log("GAMECHAT WALLET CREDITED:", {
+            reference,
+            userId: deposit.user,
+            nairaAmount: deposit.expectedAmount,
+            coins,
+        });
+
         return res.status(200).json({
             success: true,
-            message: "Payment already credited",
-            alreadyCredited: true,
+            message: "Wallet funded successfully",
+            reference,
+            coins,
+            transaction: result.transaction,
         });
-    }
 
-    // 7. Credit the correct user's wallet
-    const user = await User.findById(userId);
+    } catch (error) {
+        console.error("WALLET CREDIT ERROR:", error);
 
-    if (!user) {
-        return res.status(404).json({
+        // Keep PROCESSING until the credit outcome is reconciled.
+        // Do not blindly retry and risk a duplicate credit.
+        return res.status(500).json({
             success: false,
-            message: "Wallet owner not found",
+            message: "Payment requires wallet reconciliation",
+            reference,
         });
     }
-
-    const result = await updateCoins({
-        userId,
-        amount: coins,
-        type: "PAYSTACK_FUNDING",
-        description,
-    });
-
-    console.log("✅ GAMECHAT WALLET CREDITED:", {
-        reference,
-        userId,
-        nairaAmount,
-        coins,
-    });
-
-    return res.status(200).json({
-        success: true,
-        message: "Wallet funded successfully",
-        reference,
-        coins,
-        transaction: result.transaction,
-    });
 });
+
 
 
 module.exports = {

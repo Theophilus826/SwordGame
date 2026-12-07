@@ -2,99 +2,105 @@
 const express = require("express");
 const router = express.Router();
 
-const {
-  createMatch,
-  getTournamentMatches,
-  getTournamentMatchById,
-  updateMatch,
-  startMatch,
-  submitMatchResult,
-  approveMatchResult,
-  assignReferee,
-  postponeMatch,
-  cancelMatch,
-  deleteMatch,
-} = require("../controller/TournamentMatchController");
-
-const { protect } = require("../middleware/AuthMiddleware");
+const { protect, admin } = require("../middleware/AuthMiddleware");
 const tournamentAuth = require("../middleware/TournamentAuth");
 
-// All routes require authentication
-router.use(protect);
+const {
+  createTournament,
+  importTournaments,
+  getPublicTournaments,
+  getTournamentById,
+  getManagedTournamentById,
+  getMyTournaments,
+  getAdminDashboard,
+  updateTournament,
+  publishTournament,
+  changeTournamentStatus,
+  deleteTournament,
+} = require("../controller/TournamentController");
+const { getTournamentPayments } = require("../controller/TournamentPaymentController");
 
-// Get all tournament matches
+// ======================================
+// ADMIN DASHBOARD
+// ======================================
 router.get(
-  "/:tournamentId/matches",
-  getTournamentMatches
+  "/dashboard",
+  protect,
+  admin,
+  getAdminDashboard
 );
 
-// Get a specific match
+// ======================================
+// PUBLIC ROUTES
+// ======================================
+router.get("/", getPublicTournaments);
+
+// ======================================
+// AUTHENTICATED ROUTES
+// ======================================
+router.post("/", protect, createTournament);
+router.post("/import", protect, admin, importTournaments);
+
 router.get(
-  "/:tournamentId/matches/:matchId",
-  getTournamentMatchById
+  "/my/managed",
+  protect,
+  getMyTournaments
 );
 
-// Create a match
-router.post(
-  "/:tournamentId/matches",
-  tournamentAuth("super_admin", "admin"),
-  createMatch
-);
-
-// Update match
+// ======================================
+// TOURNAMENT STAFF ROUTES
+// ======================================
 router.patch(
-  "/:tournamentId/matches/:matchId",
-  tournamentAuth("super_admin", "admin", "organizer"),
-  updateMatch
+  "/:tournamentId/settings",
+  protect,
+  tournamentAuth("super_admin", "tournament_admin"),
+  updateTournament
 );
 
-// Start match
 router.patch(
-  "/:tournamentId/matches/:matchId/start",
-  tournamentAuth("super_admin", "admin", "referee"),
-  startMatch
+  "/:tournamentId/publish",
+  protect,
+  tournamentAuth("super_admin", "tournament_director"),
+  publishTournament
 );
 
-// Submit result
 router.patch(
-  "/:tournamentId/matches/:matchId/result",
-  tournamentAuth("super_admin", "admin", "referee"),
-  submitMatchResult
+  "/:tournamentId/status",
+  protect,
+  tournamentAuth("super_admin", "tournament_admin", "tournament_director"),
+  changeTournamentStatus
 );
 
-// Approve result
-router.patch(
-  "/:tournamentId/matches/:matchId/approve-result",
-  tournamentAuth("super_admin", "admin"),
-  approveMatchResult
+router.get(
+  "/:tournamentId/payments",
+  protect,
+  tournamentAuth(
+    "super_admin",
+    "tournament_admin",
+    "tournament_director",
+    "finance_manager"
+  ),
+  getTournamentPayments
 );
 
-// Assign referee
-router.patch(
-  "/:tournamentId/matches/:matchId/assign-referee",
-  tournamentAuth("super_admin", "admin", "organizer"),
-  assignReferee
-);
-
-// Postpone match
-router.patch(
-  "/:tournamentId/matches/:matchId/postpone",
-  tournamentAuth("super_admin", "admin", "organizer"),
-  postponeMatch
-);
-
-// Cancel match
-router.patch(
-  "/:tournamentId/matches/:matchId/cancel",
-  tournamentAuth("super_admin", "admin"),
-  cancelMatch
-);
-
-// Delete match
 router.delete(
-  "/:tournamentId/matches/:matchId",
-  tournamentAuth("super_admin", "admin"),
-  deleteMatch
+  "/:tournamentId",
+  protect,
+  tournamentAuth("super_admin"),
+  deleteTournament
 );
+
+router.get(
+  "/:tournamentId/managed",
+  protect,
+  tournamentAuth(),
+  getManagedTournamentById
+);
+
+// ======================================
+// GET SINGLE TOURNAMENT
+// KEEP THIS LAST
+// ======================================
+router.get("/:id", getTournamentById);
 
 module.exports = router;

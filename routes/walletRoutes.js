@@ -1,15 +1,16 @@
-
 const express = require("express");
 const router = express.Router();
+const { protect } = require("../middleware/AuthMiddleware");
 
 const {
     initializeWalletFunding,
     verifyWalletFunding,
+    handlePaystackWebhook,
 } = require("../controller/paystackWalletController");
 
-const { protect } = require("../middleware/AuthMiddleware");
-
+// Existing routes
 router.post("/fund", protect, initializeWalletFunding);
 router.post("/verify", protect, verifyWalletFunding);
 
-module.exports = router;
+// New webhook route
+router.post("/webhook", handlePaystackWebhook);

@@ -1,6 +1,7 @@
+
 const mongoose = require("mongoose");
 
-const coinTransactionSchema = mongoose.Schema(
+const coinTransactionSchema = new mongoose.Schema(
   {
     user: {
       type: mongoose.Schema.Types.ObjectId,
@@ -10,7 +11,7 @@ const coinTransactionSchema = mongoose.Schema(
 
     amount: {
       type: Number,
-      required: true, // +5, -10, +100
+      required: true, // Positive for credit, negative for debit
     },
 
     type: {
@@ -25,7 +26,10 @@ const coinTransactionSchema = mongoose.Schema(
         "TRANSFER_RECEIVED",
         "REFUND",
 
-        // Game
+        // Deposits
+        "DEPOSIT",
+
+        // Game transactions
         "GAME_POT",
         "GAME_PAYOUT",
         "GAME_WIN",
@@ -41,29 +45,47 @@ const coinTransactionSchema = mongoose.Schema(
       type: String,
     },
 
-    // ✅ CRITICAL FOR EXPORTS / AUDIT
+    // Balance before transaction
     balanceBefore: {
       type: Number,
       required: true,
     },
 
+    // Balance after transaction
     balanceAfter: {
       type: Number,
       required: true,
     },
 
-    // ✅ CRITICAL FOR ADMIN ACTIONS
+    // Admin or system user responsible for the transaction
     performedBy: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
     },
 
-    // ✅ Optional but VERY useful
+    // Payment ID, order ID, admin action ID, etc.
     referenceId: {
-      type: String, // paymentId / orderId / adminActionId
+      type: String,
     },
   },
-  { timestamps: true },
+  {
+    timestamps: true,
+  }
 );
 
-module.exports = mongoose.model("CoinTransaction", coinTransactionSchema);
+// Prevent duplicate deposit transactions using the same referenceId
+coinTransactionSchema.index(
+  { referenceId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      type: "DEPOSIT",
+      referenceId: { $type: "string" },
+    },
+  }
+);
+
+module.exports = mongoose.model(
+  "CoinTransaction",
+  coinTransactionSchema
+);

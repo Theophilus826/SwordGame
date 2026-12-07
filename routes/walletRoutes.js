@@ -1,5 +1,7 @@
+
 const express = require("express");
 const router = express.Router();
+
 const { protect } = require("../middleware/AuthMiddleware");
 
 const {
@@ -12,5 +14,7 @@ const {
 router.post("/fund", protect, initializeWalletFunding);
 router.post("/verify", protect, verifyWalletFunding);
 
-// New webhook route
+// GameChat server-to-server webhook
 router.post("/webhook", handlePaystackWebhook);
+
+module.exports = router;

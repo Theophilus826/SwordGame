@@ -95,6 +95,13 @@ const tournamentTeamSchema = new mongoose.Schema(
       trim: true,
     },
 
+    referralCode: {
+      type: String,
+      trim: true,
+      maxlength: 64,
+      default: "",
+    },
+
     // Team Players
     players: {
       type: [playerSchema],

@@ -267,7 +267,7 @@ const registerTeam = asyncHandler(async (req, res) => {
 // ======================================
 const registerClubTeam = asyncHandler(async (req, res) => {
   const { tournamentId, teamId } = req.params;
-  const { playerIds, captainPhone } = req.body || {};
+  const { playerIds, captainPhone, referralCode } = req.body || {};
 
   if (
     !mongoose.isValidObjectId(tournamentId) ||
@@ -293,6 +293,16 @@ const registerClubTeam = asyncHandler(async (req, res) => {
     return res.status(400).json({
       success: false,
       message: "A manager contact phone number is required",
+    });
+  }
+
+  if (
+    referralCode !== undefined &&
+    (typeof referralCode !== "string" || referralCode.trim().length > 64)
+  ) {
+    return res.status(400).json({
+      success: false,
+      message: "Referral code must be a string of 64 characters or fewer",
     });
   }
 
@@ -469,6 +479,7 @@ const registerClubTeam = asyncHandler(async (req, res) => {
             captain: manager._id,
             captainName: manager.name,
             captainPhone: captainPhone.trim(),
+            referralCode: referralCode?.trim() || "",
             players: roster.map((player) => ({
               user: player.user || null,
               fullName: player.fullName,
